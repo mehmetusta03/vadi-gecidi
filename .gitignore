@@ -1,0 +1,7 @@
+# Godot 4
+.godot/
+/android/
+
+# Export
+export_credentials.cfg
+/build/
