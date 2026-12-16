@@ -23,6 +23,7 @@ static var DATA := {
 
 var kind := "zip"
 var small := false
+var boss := false   # Kaya Kral: dev Kayakafa
 var skip_rise := false
 var main
 var player
@@ -60,7 +61,7 @@ var fall_dmg := 0.0
 func _ready() -> void:
 	d = DATA[kind]
 	fly = d.fly
-	bs = 0.6 if small else 1.0
+	bs = 0.6 if small else (1.9 if boss else 1.0)
 	speed = d.speed * (1.15 if small else 1.0) * randf_range(0.9, 1.1)
 	ph = randf() * 6.0
 	collision_layer = 4
@@ -75,11 +76,10 @@ func _ready() -> void:
 	cs.shape = cap
 	cs.position.y = 0.0 if fly else cap.height / 2.0
 	add_child(cs)
-	body = Node3D.new()
+	load_model(kind)
 	add_child(body)
-	build()
 	body.scale = Vector3.ONE * bs
-	max_hp = d.hp * (0.4 if small else 1.0) * main.hp_mult
+	max_hp = d.hp * (0.4 if small else (4.4 if boss else 1.0)) * main.hp_mult
 	hp = max_hp
 	build_bar()
 	if fly:
@@ -132,7 +132,8 @@ func take_damage(n: float, cause := "hit", show_num := true) -> void:
 	bar_fill.scale.x = max(k, 0.001)
 	bar_fill.position.x = -0.43 * (1.0 - k)
 	if show_num:
-		main.damage_number(center() + Vector3.UP * (0.4 + d.h * 0.3), n, cause)
+		main.on_hit(hp <= 0)
+		main.damage_number(center() + Vector3.UP * (0.4 + d.h * 0.3), n, cause, get_instance_id())
 		if state == WALK and not fly:
 			velocity *= 0.4
 	if hp <= 0:
@@ -140,6 +141,92 @@ func take_damage(n: float, cause := "hit", show_num := true) -> void:
 
 
 # ---------- Model ----------
+## Tur basina bir kez kurulan, parcalari birlestirilmis model: {"scene": PackedScene, "refs": p icindeki dugum yollari}
+static var models := {}
+
+
+func load_model(k: String) -> void:
+	if not models.has(k):
+		body = Node3D.new()
+		p = {}
+		build()
+		models[k] = bake()
+		body.free()
+	body = models[k].scene.instantiate()
+	p = {}
+	var refs: Dictionary = models[k].refs
+	for key in refs:
+		if refs[key] is Array:
+			p[key] = refs[key].map(func(path): return body.get_node(path))
+		else:
+			p[key] = body.get_node(refs[key])
+
+
+## Oyun baslamadan tum turleri hazirlar, boylece ilk doguslar takilmaz
+func prewarm() -> void:
+	for k in DATA:
+		if not models.has(k):
+			kind = k
+			load_model(k)
+			body.free()
+
+
+## Hareket etmeyen parcalari ayni eklem altinda tek mesh'e toplar ve sahne olarak paketler
+func bake() -> Dictionary:
+	var animated := []
+	for key in p:
+		if p[key] is Array:
+			animated.append_array(p[key])
+		else:
+			animated.append(p[key])
+	var joints: Array = [body] + body.find_children("*", "Node3D", true, false).filter(func(n): return n.get_child_count() > 0)
+	for j in joints:
+		var parts := []
+		for c in j.get_children():
+			if c is MeshInstance3D and not c in animated and c.get_child_count() == 0:
+				parts.append(c)
+		if parts.size() < 2:
+			continue
+		var merged := []
+		for c in parts:
+			merged.append([baked_mesh(c.mesh, c.transform), Transform3D(), c.material_override])
+			j.remove_child(c)
+			c.free()
+		var mi := MeshInstance3D.new()
+		mi.mesh = VX.merge(merged)
+		j.add_child(mi)
+	var all := body.find_children("*", "", true, false)
+	for i in all.size():
+		all[i].name = "n%d" % i
+		all[i].owner = body
+	var refs := {}
+	for key in p:
+		if p[key] is Array:
+			refs[key] = p[key].map(func(n): return body.get_path_to(n))
+		else:
+			refs[key] = body.get_path_to(p[key])
+	var ps := PackedScene.new()
+	ps.pack(body)
+	return {"scene": ps, "refs": refs}
+
+
+## Donusumu kose noktalarina isler (esit olmayan olcekte normaller de dogru kalir)
+func baked_mesh(mesh: Mesh, xf: Transform3D) -> ArrayMesh:
+	var arr := mesh.surface_get_arrays(0)
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+	var nb := xf.basis.inverse().transposed()
+	for i in v.size():
+		v[i] = xf * v[i]
+		n[i] = (nb * n[i]).normalized()
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = n
+	arr[Mesh.ARRAY_TANGENT] = null
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return am
+
+
 func S(r: float, m: Material, pos: Vector3, scl := Vector3.ONE, parent: Node3D = null, seg := 16) -> MeshInstance3D:
 	return VX.add(parent if parent else body, VX.sphere_m(r, seg, seg / 2), m, pos, Vector3.ZERO, scl)
 
@@ -490,10 +577,16 @@ func walk(delta: float) -> void:
 	if global_position.y < -30.0 or global_position.distance_to(target) > 85.0:
 		main.despawn(self)
 		return
-	if attack_cd <= 0 and to.length() < d.range and not player.dead:
+	if attack_cd <= 0 and to.length() < d.range * (bs if boss else 1.0) and not player.dead:
 		if not d.get("ranged", false) or has_sight():
 			state = WINDUP
 			t = 0.0
+			Sfx.at("hirla", global_position, -4.0, voice())
+
+
+## Ses tonu: iri olan kalin, ufak olan ince
+func voice() -> float:
+	return {"zip": 1.5, "bot": 0.8, "viz": 2.0, "kaya": 0.55, "kiv": 1.25, "orm": 1.7}[kind] * (0.7 if boss else (1.4 if small else 1.0))
 
 
 func has_sight() -> bool:
@@ -502,7 +595,7 @@ func has_sight() -> bool:
 
 
 func dmg_amount() -> int:
-	return int(d.dmg * (0.5 if small else 1.0))
+	return int(d.dmg * (0.5 if small else (1.35 if boss else 1.0)))
 
 
 func windup(delta: float, T: float) -> void:
@@ -529,7 +622,7 @@ func windup(delta: float, T: float) -> void:
 		state = WALK
 		t = 0.0
 	elif d.get("slam", false):
-		main.shockwave(global_position, 3.4, dmg_amount())
+		main.shockwave(global_position, 3.4 * bs, dmg_amount())
 		attack_cd = d.cd
 		state = WALK
 		t = 0.0
@@ -571,6 +664,7 @@ func die(cause := "") -> void:
 	elif cause == "zap":
 		cols = [Color(1, .95, .4), Color.WHITE, d.c[0]]
 	main.burst(center(), cols, 22, cause == "zap" or cause == "ice")
+	Sfx.at("olum", global_position, 0.0, clamp(voice(), 0.5, 1.6))
 	if kind == "zip" and not small and cause != "ice":
 		for i in 2:
 			main.pending_splits += 1

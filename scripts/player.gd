@@ -22,6 +22,9 @@ const WEAPONS := [
 	{"name": "Roketatar", "dmg": 170.0, "cd": 1.3, "pellets": 1, "spread": 0.0, "aoe": 6.0, "speed": 34.0, "grav": false, "col": Color(1.0, 0.45, 0.15), "recoil": 0.3},
 ]
 const SLOTS := 6
+const HIT_GAP := 0.35  # kalabalik surunun ayni anda vurup oldurmesini onler
+## Silah alininca gelen mermi (0. yuva sinirsiz); en fazla iki kati tasinir
+const AMMO := [0, 18, 100, 8, 8, 5]
 
 var main
 var health := 100.0
@@ -41,6 +44,20 @@ var since_hit := 10.0
 var exhausted := false
 var water_y := -1000.0
 var force_fire := false
+var ammo := [0, 0, 0, 0, 0, 0]
+var step_i := 0
+var air_v := 0.0
+var muzzle: OmniLight3D
+# guclendirmeler
+var max_health := 100.0
+var max_stamina := 100.0
+var dmg_mult := 1.0
+var rate_mult := 1.0
+var speed_mult := 1.0
+var regen_mult := 1.0
+var ammo_mult := 1.0
+var aoe_mult := 1.0
+var leech := 0.0
 
 
 func _ready() -> void:
@@ -59,7 +76,7 @@ func _ready() -> void:
 	head.position.y = 1.65
 	add_child(head)
 	cam = Camera3D.new()
-	cam.fov = 75
+	cam.fov = Game.values.fov
 	cam.near = 0.03
 	cam.far = 700.0
 	head.add_child(cam)
@@ -74,6 +91,11 @@ func _ready() -> void:
 		m.visible = i == 0
 		tools_root.add_child(m)
 		tool_models.append(m)
+	muzzle = OmniLight3D.new()
+	muzzle.omni_range = 7.0
+	muzzle.light_energy = 0.0
+	muzzle.position = Vector3(0, 0.05, -0.7)
+	tools_root.add_child(muzzle)
 	for n in tools_root.find_children("*", "GeometryInstance3D", true, false):
 		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -82,14 +104,18 @@ func _ready() -> void:
 func unlock_all() -> void:
 	for i in SLOTS:
 		unlocked[i] = true
+		ammo[i] = AMMO[i]
 
 
 ## Yeni silah acilirsa true doner
 func unlock(slot: int) -> bool:
-	if unlocked[slot]:
-		return false
+	var had: bool = unlocked[slot]
 	unlocked[slot] = true
+	ammo[slot] = min(ammo_cap(slot), ammo[slot] + int(AMMO[slot] * ammo_mult))
 	main.hud.set_unlocked(unlocked)
+	main.hud.set_ammo(self)
+	if had:
+		return false
 	set_tool(slot)
 	return true
 
@@ -98,8 +124,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if dead:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		rotate_y(-event.relative.x * SENS)
-		head.rotate_x(-event.relative.y * SENS)
+		var s: float = SENS * Game.values.sensitivity
+		rotate_y(-event.relative.x * s)
+		head.rotate_x(event.relative.y * s * (1.0 if Game.values.invert_y else -1.0))
 		head.rotation.x = clamp(head.rotation.x, -1.5, 1.5)
 		sway += Vector2(event.relative.x, event.relative.y) * 0.0004
 	elif event is InputEventMouseButton and event.pressed:
@@ -110,8 +137,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			cycle(-1)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			cycle(1)
-	elif event.is_action_pressed("ui_cancel"):
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	else:
 		for i in SLOTS:
 			if event.is_action_pressed("tool_%d" % (i + 1)):
@@ -119,6 +144,36 @@ func _unhandled_input(event: InputEvent) -> void:
 					set_tool(i)
 				else:
 					main.hud.msg("Bu silahı henüz bulmadın.", 1.2)
+
+
+func ammo_cap(slot: int) -> int:
+	return int(AMMO[slot] * 2 * ammo_mult)
+
+
+func needs_ammo() -> bool:
+	for i in range(1, SLOTS):
+		if unlocked[i] and ammo[i] < ammo_cap(i):
+			return true
+	return false
+
+
+## En bos silahtan baslayarak mermi verir; k: baslangic mermisinin orani
+func gain_ammo(k: float, all := false) -> void:
+	var best := -1
+	for i in range(1, SLOTS):
+		if not unlocked[i] or ammo[i] >= ammo_cap(i):
+			continue
+		if all:
+			ammo[i] = min(ammo_cap(i), ammo[i] + int(ceil(AMMO[i] * k)))
+		elif best < 0 or float(ammo[i]) / ammo_cap(i) < float(ammo[best]) / ammo_cap(best):
+			best = i
+	if best > 0:
+		ammo[best] = min(ammo_cap(best), ammo[best] + int(ceil(AMMO[best] * k)))
+	main.hud.set_ammo(self)
+
+
+func heal(n: float) -> void:
+	health = min(max_health, health + n)
 
 
 func cycle(step: int) -> void:
@@ -158,28 +213,37 @@ func _physics_process(delta: float) -> void:
 	if sprint:
 		stamina = max(0.0, stamina - 20.0 * delta)
 	else:
-		stamina = min(100.0, stamina + 18.0 * delta)
+		stamina = min(max_stamina, stamina + 18.0 * delta)
 	var sp := SPRINT_SPEED if sprint else WALK_SPEED
+	sp *= speed_mult
 	if global_position.y < water_y - 0.2:
 		sp *= 0.5
 	var accel := 12.0 if is_on_floor() else 4.0
 	velocity.x = lerp(velocity.x, dir.x * sp, clamp(accel * delta, 0.0, 1.0))
 	velocity.z = lerp(velocity.z, dir.z * sp, clamp(accel * delta, 0.0, 1.0))
+	if not is_on_floor():
+		air_v = velocity.y
 	move_and_slide()
+	if is_on_floor() and air_v < -4.0:
+		Sfx.play("inis", clamp(-14.0 - air_v, -10.0, 0.0))
+		air_v = 0.0
 	if global_position.y < -40:
 		main.player_fell()
 
 	since_hit += delta
-	if since_hit > 4.0 and health < 100.0:
-		health = min(100.0, health + 7.0 * delta)
-	main.hud.set_health(health)
-	main.hud.set_stamina(stamina, exhausted)
+	if since_hit > 4.0 / regen_mult and health < max_health:
+		heal(7.0 * regen_mult * delta)
+	main.hud.set_health(health, max_health)
+	main.hud.set_stamina(stamina / max_stamina, exhausted)
 
 	var hs := Vector2(velocity.x, velocity.z).length()
 	if is_on_floor() and hs > 0.5:
 		bob_t += delta * hs * 1.5
+		if int(bob_t / TAU) != step_i:
+			step_i = int(bob_t / TAU)
+			Sfx.play("adim%d" % (randi() % 3), -9.0 if sprint else -14.0, 1.0, 0.12)
 	head.position.y = lerp(head.position.y, 1.65 + sin(bob_t) * 0.045, 0.3)
-	cam.fov = lerp(cam.fov, 83.0 if (sprint and hs > 7.0) else 75.0, 0.08)
+	cam.fov = lerp(cam.fov, Game.values.fov + (8.0 if (sprint and hs > 7.0) else 0.0), 0.08)
 	recoil = lerp(recoil, 0.0, clamp(delta * 10.0, 0.0, 1.0))
 	sway = sway.lerp(Vector2.ZERO, clamp(delta * 8.0, 0.0, 1.0))
 	sway = sway.limit_length(0.05)
@@ -187,6 +251,7 @@ func _physics_process(delta: float) -> void:
 	tools_root.rotation = Vector3(recoil * 2.0 + sway.y * 2.0, -sway.x * 2.0, 0)
 
 	# Ates: fare tusunun o anki durumu her karede okunur, boylece tus "takili" kalmaz
+	muzzle.light_energy = move_toward(muzzle.light_energy, 0.0, delta * 60.0)
 	cooldown -= delta
 	var held := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	if (held or force_fire) and cooldown <= 0.0:
@@ -202,9 +267,25 @@ func tip() -> Vector3:
 
 
 func fire() -> void:
+	if tool > 0 and ammo[tool] <= 0:
+		# mermi bitti: elde kalan en guclu silaha gec
+		Sfx.play("bos")
+		main.hud.msg("%s: mermi bitti!" % WEAPONS[tool].name, 1.5)
+		for i in range(SLOTS - 1, -1, -1):
+			if unlocked[i] and (i == 0 or ammo[i] > 0):
+				set_tool(i)
+				break
+		cooldown = 0.35
+		return
 	var w: Dictionary = WEAPONS[tool]
-	cooldown = w.cd
+	if tool > 0:
+		ammo[tool] -= 1
+		main.hud.set_ammo(self)
+	cooldown = w.cd / rate_mult
 	recoil = w.recoil
+	muzzle.light_color = w.col
+	muzzle.light_energy = 4.0
+	Sfx.play("silah%d" % tool, [-9.0, -4.0, -10.0, -5.0, -6.0, -4.0][tool])
 	var from := cam.global_position
 	if w.speed > 0.0:
 		var aim := from + forward() * 60.0
@@ -216,7 +297,7 @@ func fire() -> void:
 		var v: Vector3 = (aim - tip()).normalized() * w.speed
 		if w.grav:
 			v += Vector3.UP * 3.0
-		main.projectile(tip(), v, w.grav, w.dmg, w.aoe, w.col)
+		main.projectile(tip(), v, w.grav, w.dmg * dmg_mult, w.aoe * aoe_mult, w.col)
 		return
 	var space := get_world_3d().direct_space_state
 	for k in w.pellets:
@@ -229,15 +310,17 @@ func fire() -> void:
 		main.beam(tip(), end, w.col, 0.05)
 		main.burst(end, [w.col], 3 if w.pellets > 1 else 5, true)
 		if hit2 and hit2.collider and hit2.collider.has_method("hit_blaster"):
-			hit2.collider.hit_blaster(w.dmg)
+			hit2.collider.hit_blaster(w.dmg * dmg_mult)
 
 
-func damage(n: float) -> void:
-	if dead or main.finished:
+## pierce: firtina ve dusme gibi, kisa dokunulmazligi yok sayan hasar
+func damage(n: float, pierce := false) -> void:
+	if dead or main.finished or (not pierce and since_hit < HIT_GAP):
 		return
-	health = max(0.0, health - n)
+	health = max(0.0, health - n * Game.dmg_scale())
 	since_hit = 0.0
-	main.hud.set_health(health)
+	Sfx.play("yaralan", -3.0)
+	main.hud.set_health(health, max_health)
 	main.hud.flash()
 	head.rotation.z = randf_range(-0.05, 0.05)
 	create_tween().tween_property(head, "rotation:z", 0.0, 0.25)
@@ -251,8 +334,9 @@ func respawn(pos: Vector3) -> void:
 	velocity = Vector3.ZERO
 	rotation.y = 0.0
 	head.rotation = Vector3.ZERO
-	health = 100.0
-	stamina = 100.0
+	health = max_health
+	stamina = max_stamina
 	since_hit = 10.0
+	air_v = 0.0
 	cooldown = 0.0
 	dead = false

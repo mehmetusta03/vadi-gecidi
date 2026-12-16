@@ -7,11 +7,39 @@ const MapB = preload("res://scripts/map.gd")
 const PlayerS = preload("res://scripts/player.gd")
 const CreatureS = preload("res://scripts/creature.gd")
 const HudS = preload("res://scripts/hud.gd")
+const FxS = preload("res://scripts/fx.gd")
+const StormS = preload("res://scripts/storm.gd")
+const DropS = preload("res://scripts/drops.gd")
+const FinaleS = preload("res://scripts/finale.gd")
+const UpgradeUI = preload("res://scripts/upgrade_ui.gd")
+const EndUI = preload("res://scripts/end_ui.gd")
+const MenuUI = preload("res://scripts/menu_ui.gd")
 
 const WEIGHTS := {"zip": 3, "bot": 2, "viz": 2, "kaya": 1, "kiv": 2, "orm": 3}
 
+## Kontrol noktalarinda cikan guclendirmeler (yalnizca sayisal, yeni mekanik yok)
+const UPGRADES := [
+	{"id": "dmg", "name": "Ağır mermi", "desc": "+%25 hasar"},
+	{"id": "rate", "name": "Hızlı tetik", "desc": "+%20 atış hızı"},
+	{"id": "hp", "name": "Kalın deri", "desc": "+30 can, canın dolar"},
+	{"id": "speed", "name": "Hafif botlar", "desc": "+%12 hareket hızı"},
+	{"id": "stam", "name": "Derin nefes", "desc": "+%50 dayanıklılık"},
+	{"id": "regen", "name": "Çabuk toparlan", "desc": "Can iki kat hızlı yenilenir"},
+	{"id": "ammo", "name": "Geniş cepler", "desc": "+%50 mermi kapasitesi, mermi dolar"},
+	{"id": "aoe", "name": "Büyük patlama", "desc": "+%30 patlama alanı"},
+	{"id": "leech", "name": "Can hırsızı", "desc": "Her yaratık 4 can verir"},
+	{"id": "life", "name": "Yedek can", "desc": "Bir kez daha devam hakkı"},
+]
+
 var player
 var hud
+var storm
+var drops
+var finale
+var lives := 2
+var taken := []
+var choices := 0
+var choice_t := 0.0
 var info: Dictionary
 var checkpoints := []
 var respawn_pos := Vector3.ZERO
@@ -21,16 +49,17 @@ var respawning := false
 var ai_paused := false
 var run_time := 0.0
 var deaths := 0
+var run_difficulty := 1
 var time := 0.0
 var spawn_t := 2.0
 var pending_splits := 0
 var kills := 0
 var bolts := []
-var particle_lit: BoxMesh
-var particle_glow: BoxMesh
+var fx
 var beacon: Node3D
 var hp_mult := 1.0
 var pickups := []
+var pause_layer: CanvasLayer
 
 var autotest := false
 var at_t := 0.0
@@ -46,24 +75,18 @@ func _ready() -> void:
 		shot_dir = ua[1]
 	setup_input()
 	setup_env()
-	var pm := StandardMaterial3D.new()
-	pm.vertex_color_use_as_albedo = true
-	pm.roughness = 0.8
-	particle_lit = BoxMesh.new()
-	particle_lit.size = Vector3(0.1, 0.1, 0.1)
-	particle_lit.material = pm
-	var gm := StandardMaterial3D.new()
-	gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	gm.vertex_color_use_as_albedo = true
-	particle_glow = BoxMesh.new()
-	particle_glow.size = Vector3(0.08, 0.08, 0.08)
-	particle_glow.material = gm
+	fx = FxS.new()
+	add_child(fx)
 
+	var warm = CreatureS.new()
+	warm.prewarm()
+	warm.free()
 	info = MapB.build(self)
 	beacon = info.beacon
 	for cp in info.checkpoints:
 		checkpoints.append(build_checkpoint(cp))
 	respawn_pos = info.start
+	randomize_weapons(info.pickups)
 	for pk in info.pickups:
 		pickups.append(build_pickup(pk))
 
@@ -78,9 +101,27 @@ func _ready() -> void:
 	hud.main = self
 	add_child(hud)
 	hud.set_unlocked(player.unlocked)
-	hud.msg("HEDEF: Kuzeydeki tahliye noktasına ulaş. Yola çıkınca yaratıklar gelecek!", 8.0)
+	hud.set_ammo(player)
+	lives = Game.spare_lives()
+	hud.set_lives(lives)
+	storm = StormS.new()
+	storm.main = self
+	add_child(storm)
+	drops = DropS.new()
+	drops.main = self
+	add_child(drops)
+	finale = FinaleS.new()
+	finale.main = self
+	add_child(finale)
+	Sfx.quiet()
+	Sfx.loop("muzik", -10.0)
+	Sfx.loop("ruzgar", -20.0)
+	hud.msg("Fırtına yaklaşıyor! Yola çıkınca peşine düşecek. Kuzeydeki helikoptere ulaş.", 8.0)
+	pause_layer = CanvasLayer.new()
+	pause_layer.layer = 10
+	add_child(pause_layer)
 	if autotest:
-		started = true
+		begin()
 	if shot_dir != "":
 		ai_paused = true
 		player.set_process_unhandled_input(false)
@@ -150,6 +191,7 @@ func setup_env() -> void:
 	sun.directional_shadow_max_distance = 90.0
 	sun.directional_shadow_blend_splits = true
 	add_child(sun)
+	Game.register_world(e, sun)
 
 
 func build_checkpoint(cp: Dictionary) -> Dictionary:
@@ -176,6 +218,22 @@ func build_checkpoint(cp: Dictionary) -> Dictionary:
 	var d := {"z": cp.z, "name": cp.name, "pos": cp.pos, "flag": flag, "ring": ring, "reached": false, "supply_t": 0.0}
 	area.body_entered.connect(func(b): _on_supply(b, d))
 	return d
+
+
+## Her kosuda silahlarin yeri degisir. Ilk kaide hafif, tepe yolundaki agir silah verir.
+func randomize_weapons(list: Array) -> void:
+	var first: int = [1, 2].pick_random()
+	var hill: int = [4, 5].pick_random()
+	var rest := range(1, PlayerS.SLOTS).filter(func(s): return s != first and s != hill)
+	rest.append([3, 4, 5].pick_random())
+	rest.shuffle()
+	for pk in list:
+		if pk.tool == 1:
+			pk.tool = first
+		elif pk == list[1]:
+			pk.tool = hill
+		else:
+			pk.tool = rest.pop_back()
 
 
 ## Yerde duran, alinca yeni alet acan kaide
@@ -222,52 +280,57 @@ func _on_pickup(b, d: Dictionary) -> void:
 	if player.unlock(d.slot):
 		hud.msg("Yeni silah: %s (%d tuşu)" % [HudS.NAMES[d.slot], d.slot + 1], 3.5)
 	else:
-		player.health = 100.0
-		hud.msg("%s zaten sende. Can yenilendi." % HudS.NAMES[d.slot], 2.5)
+		hud.msg("%s için mermi" % HudS.NAMES[d.slot], 2.5)
+	Sfx.play("silah_al", -2.0)
 	burst(d.node.global_position + Vector3.UP * 1.4, [Color(0.4, 0.9, 1.0), Color.WHITE], 24, true)
 	d.node.queue_free()
 
 
-func damage_number(pos: Vector3, n: float, cause: String) -> void:
-	var l := Label3D.new()
-	l.text = str(int(round(n)))
-	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	l.no_depth_test = true
-	l.font_size = 40
-	l.outline_size = 10
-	l.pixel_size = 0.006
-	var col := Color(1, 0.95, 0.6)
-	match cause:
-		"ice":
-			col = Color(0.6, 0.9, 1.0)
-		"zap":
-			col = Color(1.0, 1.0, 0.4)
-		"knock", "wind":
-			col = Color(0.85, 1.0, 0.85)
-		"crush":
-			col = Color(1.0, 0.5, 0.5)
-	l.modulate = col
-	add_child(l)
-	l.global_position = pos + Vector3(randf_range(-0.3, 0.3), 0, randf_range(-0.3, 0.3))
-	var tw := create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(l, "position:y", l.position.y + 1.0, 0.7)
-	tw.tween_property(l, "modulate:a", 0.0, 0.7).set_delay(0.2)
-	tw.chain().tween_callback(l.queue_free)
+func damage_number(pos: Vector3, n: float, cause: String, id: int) -> void:
+	fx.number(pos, n, Color(0.85, 1.0, 0.85) if cause == "knock" else Color(1, 0.95, 0.6), id)
 
 
 func _on_supply(b, d: Dictionary) -> void:
 	if b != player or d.supply_t > 0:
 		return
 	d.supply_t = 25.0
-	player.health = 100.0
-	hud.msg("İkmal alındı: can yenilendi.", 2.5)
+	player.heal(999.0)
+	player.gain_ammo(0.5, true)
+	Sfx.play("topla", -2.0, 0.85)
+	hud.msg("İkmal alındı: can ve mermi.", 2.5)
 	burst(d.pos + Vector3.UP, [Color(0.4, 1, 0.5), Color.WHITE], 16, true)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("restart"):
-		get_tree().reload_current_scene()
+		Game.goto("res://main.tscn")
+	elif event.is_action_pressed("ui_cancel"):
+		pause()
+		get_viewport().set_input_as_handled()
+
+
+## Pencere odagi kaybolunca oyuncu savunmasiz kalmasin
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and not autotest and shot_dir == "" and is_node_ready():
+		pause()
+
+
+# ---------- Duraklatma ----------
+func pause() -> void:
+	if get_tree().paused or Game.loading:
+		return
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	var ui := MenuUI.new()
+	ui.in_game = true
+	ui.resume.connect(unpause.bind(ui))
+	pause_layer.add_child(ui)
+
+
+func unpause(ui: Control) -> void:
+	ui.queue_free()
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 # ---------- Ilerleme ----------
@@ -277,6 +340,20 @@ func progress() -> float:
 
 func remaining_m() -> int:
 	return int(max(0.0, player.global_position.z - MapB.Z_END) * 1.08)
+
+
+func begin() -> void:
+	started = true
+	storm.active = true
+	storm.place(player.global_position.z + storm.START_GAP)
+	hud.msg("Fırtına peşinde! Sakın durma.", 3.0)
+	run_difficulty = Game.values.difficulty
+	if recording():
+		Game.run_started()
+
+
+func recording() -> bool:
+	return not autotest and shot_dir == ""
 
 
 func next_target() -> Dictionary:
@@ -314,8 +391,7 @@ func _process(delta: float) -> void:
 			pk.model.rotation.y = time * 1.5
 			pk.model.position.y = 1.4 + sin(time * 2.0) * 0.12
 	if not started and pz < MapB.Z_START - 12.0:
-		started = true
-		hud.msg("Yola çıktın! Durma, koşmaya devam et.", 3.0)
+		begin()
 	if started and not finished:
 		run_time += delta
 		for cp in checkpoints:
@@ -323,13 +399,27 @@ func _process(delta: float) -> void:
 				cp.reached = true
 				respawn_pos = cp.pos
 				cp.ring.visible = false
-				hud.msg("Kontrol noktası: %s. Öldüğünde buradan devam edeceksin." % cp.name, 3.0)
+				hud.msg("Kontrol noktası: %s" % cp.name, 3.0)
+				Sfx.play("kontrol", -2.0)
+				choices += 1
+				choice_t = 0.7
 				burst(cp.pos + Vector3.UP, [Color(1, 0.6, 0.15), Color.WHITE], 20, true)
-		if not respawning and shot_dir == "":
+		if not respawning and shot_dir == "" and not finale.active:
 			spawn_tick(delta)
 		var f: Vector3 = info.finish
-		if Vector2(player.global_position.x - f.x, pz - f.z).length() < 7.0:
-			win()
+		if not finale.active and not player.dead and Vector2(player.global_position.x - f.x, pz - f.z).length() < 12.0:
+			finale.start()
+		if choices > 0 and not player.dead and not respawning:
+			choice_t -= delta
+			if choice_t <= 0.0:
+				offer_upgrade()
+	if not finished:
+		hud.set_objective(finale.status() if finale.active else "HEDEF: Helikoptere ulaş")
+		hud.set_storm(storm.active, storm.gap(), clamp((MapB.Z_START - storm.z) / (MapB.Z_START - MapB.Z_END), 0.0, 1.0))
+		hud.set_boss(finale.boss.hp / finale.boss.max_hp if finale.boss_alive() else -1.0)
+		# gerilim: yaratik kalabaligi, yakin firtina ya da final
+		var tense: float = clamp(alive_count() / 7.0 * 0.6 + clamp(1.0 - storm.gap() / 40.0, 0.0, 1.0) * 0.6, 0.0, 1.0)
+		Sfx.loop("gerilim", (-9.0 if finale.active else lerp(-34.0, -11.0, tense)) if started else -60.0)
 	hud.set_progress(progress(), remaining_m(), run_time)
 	if autotest:
 		run_autotest(delta)
@@ -358,16 +448,16 @@ func pick_kind() -> String:
 func spawn_tick(delta: float) -> void:
 	spawn_t -= delta
 	var p := progress()
-	var max_alive := int(lerp(4.0, 9.0, p))
+	var max_alive := int(lerp(4.0, 7.0, p))
 	if spawn_t <= 0 and alive_count() < max_alive:
-		hp_mult = 1.0 + p * 0.3
+		hp_mult = (1.0 + p * 0.3) * Game.hp_scale()
 		spawn_random()
-		if randf() < 0.1 + p * 0.3:
+		if randf() < 0.1 + p * 0.2:
 			spawn_random()
-		spawn_t = lerp(2.8, 1.2, p) * randf_range(0.7, 1.3)
+		spawn_t = lerp(3.0, 1.6, p) * randf_range(0.7, 1.3)
 	# geride kalan yaratiklari kaldir
 	for c in get_tree().get_nodes_in_group("creatures"):
-		if c.global_position.z - player.global_position.z > 40.0:
+		if not c.boss and c.global_position.z - player.global_position.z > 40.0:
 			despawn(c)
 
 
@@ -426,10 +516,46 @@ func direction_word(pos: Vector3) -> String:
 	return "sağında belirdi" if a > 0 else "solunda belirdi"
 
 
-func spawn_creature(kind: String, pos: Vector3, small := false) -> void:
+## Finalde pistin cevresinden, her yonden
+func spawn_ring(around: Vector3) -> void:
+	for attempt in 24:
+		var a := randf() * TAU
+		var r := randf_range(17.0, 26.0)
+		var x := around.x + cos(a) * r
+		var z := around.z + sin(a) * r
+		if z > storm.z - 4.0 or MapB.normal_at(x, z).y < 0.72:
+			continue
+		var pos := MapB.ground(x, z)
+		if pos.distance_to(player.global_position) < 11.0:
+			continue
+		hp_mult = 1.2 * Game.hp_scale()
+		spawn_creature(pick_kind(), pos + Vector3.UP * 0.1)
+		dust(pos)
+		return
+
+
+func spawn_boss() -> Node3D:
+	var f: Vector3 = info.finish
+	var pos := MapB.ground(f.x, f.z - 13.0)
+	hp_mult = 1.2 * Game.hp_scale()
+	spawn_creature("kaya", pos + Vector3.UP * 0.2, false, true)
+	for i in 3:
+		dust(pos + Vector3(randf_range(-2, 2), 0.5, randf_range(-2, 2)))
+	Sfx.at("kral", pos, 6.0)
+	hud.banner("KAYA KRAL", "Yenersen helikopter hemen iner", Color("ff8a3c"))
+	hud.banner_fade(3.0)
+	return last_spawned
+
+
+var last_spawned
+
+
+func spawn_creature(kind: String, pos: Vector3, small := false, boss := false) -> void:
 	var c = CreatureS.new()
 	c.kind = kind
 	c.small = small
+	c.boss = boss
+	last_spawned = c
 	c.skip_rise = small
 	c.main = self
 	c.player = player
@@ -437,6 +563,8 @@ func spawn_creature(kind: String, pos: Vector3, small := false) -> void:
 	if small:
 		pending_splits = max(0, pending_splits - 1)
 	add_child(c)
+	if not small:
+		Sfx.at("dogus", pos, -5.0, clamp(c.voice(), 0.6, 1.4))
 
 
 func despawn(c) -> void:
@@ -445,8 +573,27 @@ func despawn(c) -> void:
 	c.queue_free()
 
 
-func on_creature_died(_c, _cause: String) -> void:
+func on_creature_died(c, _cause: String) -> void:
 	kills += 1
+	if not player.dead:
+		player.heal(player.leech)
+	if c.boss:
+		Sfx.at("patlama", c.global_position, 6.0, 0.7)
+		finale.on_boss_dead()
+		for i in 4:
+			drops.spawn(c.global_position + Vector3(randf_range(-2, 2), 0.7, randf_range(-2, 2)), "ammo")
+		return
+	var r := randf() * (2.0 if c.small else 1.0)
+	var pos: Vector3 = c.global_position + Vector3.UP * (0.0 if c.fly else 0.6)
+	if r < 0.1:
+		drops.spawn(pos, "heart")
+	elif r < 0.4 and player.needs_ammo():
+		drops.spawn(pos, "ammo")
+
+
+func on_hit(killed: bool) -> void:
+	hud.hit(killed)
+	Sfx.play("isabet", -8.0, 1.0 if not killed else 1.4)
 
 
 func clear_creatures() -> void:
@@ -466,27 +613,111 @@ func player_died() -> void:
 		return
 	respawning = true
 	deaths += 1
-	hud.banner("YENİLDİN!", "Son kontrol noktasından devam ediliyor...", Color("ff4d4d"))
-	await get_tree().create_timer(2.5).timeout
+	lives -= 1
+	Sfx.play("kaybet", -4.0)
+	if lives < 0:
+		hud.banner("YENİLDİN!", "", Color("ff4d4d"))
+		await get_tree().create_timer(1.8, false).timeout
+		hud.banner("", "")
+		end_run(false)
+		return
+	hud.set_lives(lives)
+	hud.banner("YENİLDİN!", "Kontrol noktasından devam... Kalan yedek can: %d" % lives, Color("ff4d4d"))
+	await get_tree().create_timer(2.5, false).timeout
 	clear_creatures()
+	finale.reset()
 	player.respawn(respawn_pos)
+	storm.place(respawn_pos.z + 60.0)
 	hud.banner("", "")
 	spawn_t = 4.0
 	respawning = false
 
 
 func player_fell() -> void:
-	player.damage(999)
+	player.damage(9999, true)
 
 
 func win() -> void:
+	if finished:
+		return
 	finished = true
 	clear_creatures()
-	var mins := int(run_time) / 60
-	var secs := int(run_time) % 60
-	hud.banner("TAHLİYE BAŞARILI!", "Süre %d:%02d · Ölüm: %d · Durdurulan yaratık: %d · R: yeniden oyna" % [mins, secs, deaths, kills])
+	Sfx.play("kazan")
 	if autotest:
 		print("AUTOTEST: tahliye basarili, sure=%.1f olum=%d kills=%d" % [run_time, deaths, kills])
+
+
+	else:
+		await get_tree().create_timer(1.6, false).timeout
+		end_run(true)
+
+
+func end_run(won: bool) -> void:
+	finished = true
+	clear_creatures()
+	Sfx.quiet()
+	Sfx.loop("muzik", -14.0)
+	var ui := EndUI.new()
+	ui.won = won
+	ui.rows = [
+		["Zorluk", ["Kolay", "Normal", "Zor"][run_difficulty]],
+		["Süre", Game.clock(run_time)],
+		["Durdurulan yaratık", str(kills)],
+		["Kalan yedek can", str(max(lives, 0))],
+	]
+	if not won:
+		ui.rows[1] = ["Katedilen yol", "%%%d" % int(progress() * 100.0)]
+	if recording():
+		ui.broken = Game.run_ended(run_difficulty, won, run_time, kills)
+	open_overlay(ui)
+
+
+# ---------- Guclendirme ----------
+func open_overlay(ui: Control) -> void:
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	pause_layer.add_child(ui)
+
+
+func offer_upgrade() -> void:
+	choices -= 1
+	choice_t = 0.7
+	var pool := UPGRADES.filter(func(u): return not u.id in taken)
+	if not (player.unlocked[3] or player.unlocked[4] or player.unlocked[5]):
+		pool = pool.filter(func(u): return u.id != "aoe")
+	pool.shuffle()
+	if autotest:
+		apply_upgrade(pool[0].id)
+		return
+	var ui := UpgradeUI.new()
+	ui.options = pool.slice(0, 3)
+	ui.chosen.connect(func(id: String):
+		apply_upgrade(id)
+		unpause(ui))
+	open_overlay(ui)
+
+
+func apply_upgrade(id: String) -> void:
+	taken.append(id)
+	match id:
+		"dmg": player.dmg_mult *= 1.25
+		"rate": player.rate_mult *= 1.2
+		"hp":
+			player.max_health += 30.0
+			player.heal(999.0)
+		"speed": player.speed_mult *= 1.12
+		"stam":
+			player.max_stamina *= 1.5
+			player.stamina = player.max_stamina
+		"regen": player.regen_mult *= 2.0
+		"ammo":
+			player.ammo_mult *= 1.5
+			player.gain_ammo(9.0, true)
+		"aoe": player.aoe_mult *= 1.3
+		"leech": player.leech += 4.0
+		"life":
+			lives += 1
+			hud.set_lives(lives)
 
 
 # ---------- Oyuncu mermileri ve patlamalar ----------
@@ -504,7 +735,7 @@ func projectile(from: Vector3, vel: Vector3, grav: bool, dmg: float, aoe: float,
 	l.omni_range = 4.0
 	n.add_child(l)
 	var trail := CPUParticles3D.new()
-	trail.mesh = particle_glow
+	trail.mesh = fx.mesh_glow
 	trail.amount = 30
 	trail.lifetime = 0.35
 	trail.local_coords = false
@@ -541,6 +772,7 @@ func update_shots(delta: float) -> void:
 
 ## Alan hasari: yaricap icindeki tum yaratiklara uzakliga gore azalan hasar ve itme
 func explode(pos: Vector3, dmg: float, radius: float, col: Color) -> void:
+	Sfx.at("patlama", pos, 4.0, clamp(6.0 / radius, 0.8, 1.4))
 	for c in get_tree().get_nodes_in_group("creatures"):
 		var to: Vector3 = c.center() - pos
 		var dist := to.length()
@@ -575,6 +807,7 @@ func explode(pos: Vector3, dmg: float, radius: float, col: Color) -> void:
 
 # ---------- Mermiler (Catirti lazeri) ve yere vurma ----------
 func bolt(from: Vector3, dir: Vector3, dmg: int) -> void:
+	Sfx.at("lazer", from)
 	var n := Node3D.new()
 	add_child(n)
 	n.global_position = from
@@ -618,6 +851,7 @@ func update_bolts(delta: float) -> void:
 
 
 func shockwave(pos: Vector3, radius: float, dmg: int) -> void:
+	Sfx.at("yere_vur", pos, 3.0, clamp(4.0 / radius, 0.6, 1.1))
 	var ring := VX.add(self, VX.torus_m(0.3, 0.5), VX.glow(Color(1.0, 0.6, 0.2), 1.5, 0.8), pos + Vector3.UP * 0.15, Vector3.ZERO, Vector3(1, 0.3, 1))
 	var tw := create_tween()
 	tw.tween_property(ring, "scale", Vector3(radius * 2.2, 0.3, radius * 2.2), 0.3)
@@ -628,73 +862,17 @@ func shockwave(pos: Vector3, radius: float, dmg: int) -> void:
 		player.velocity += (player.global_position - pos).normalized() * 8.0 + Vector3.UP * 4.0
 
 
-# ---------- Efektler ----------
+# ---------- Efektler (havuz: fx.gd) ----------
 func beam(a: Vector3, b: Vector3, col: Color, life := 0.1) -> void:
-	var len := a.distance_to(b)
-	if len < 0.05:
-		return
-	var n := Node3D.new()
-	add_child(n)
-	n.global_position = (a + b) / 2.0
-	n.look_at(b, Vector3.UP if absf((b - a).normalized().y) < 0.99 else Vector3.RIGHT)
-	VX.add(n, VX.cyl_m(0.025, 0.025, len, 6), VX.glow(col, 3.0), Vector3.ZERO, Vector3(PI / 2, 0, 0))
-	VX.add(n, VX.cyl_m(0.07, 0.07, len, 6), VX.glow(col, 0.8, 0.4), Vector3.ZERO, Vector3(PI / 2, 0, 0))
-	get_tree().create_timer(life).timeout.connect(n.queue_free)
+	fx.beam(a, b, col, life)
 
 
 func burst(pos: Vector3, cols: Array, n: int, glow := false) -> void:
-	var per: int = max(1, n / cols.size())
-	for c in cols:
-		var p := CPUParticles3D.new()
-		p.one_shot = true
-		p.explosiveness = 1.0
-		p.amount = per
-		p.lifetime = 0.9
-		p.mesh = particle_glow if glow else particle_lit
-		p.direction = Vector3.UP
-		p.spread = 180.0
-		p.initial_velocity_min = 2.0
-		p.initial_velocity_max = 6.0
-		p.gravity = Vector3(0, -14, 0)
-		p.scale_amount_min = 0.5
-		p.scale_amount_max = 1.4
-		p.color = c
-		add_child(p)
-		p.global_position = pos
-		p.emitting = true
-		get_tree().create_timer(1.5).timeout.connect(p.queue_free)
+	fx.burst(pos, cols, n, glow)
 
 
 func dust(pos: Vector3) -> void:
-	var p := CPUParticles3D.new()
-	var q := QuadMesh.new()
-	q.size = Vector2(1.2, 1.2)
-	var m := StandardMaterial3D.new()
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	m.vertex_color_use_as_albedo = true
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	q.material = m
-	p.mesh = q
-	p.one_shot = true
-	p.explosiveness = 0.8
-	p.amount = 14
-	p.lifetime = 1.4
-	p.direction = Vector3.UP
-	p.spread = 60.0
-	p.initial_velocity_min = 0.5
-	p.initial_velocity_max = 2.0
-	p.gravity = Vector3(0, 0.3, 0)
-	p.scale_amount_min = 0.7
-	p.scale_amount_max = 1.6
-	var gr := Gradient.new()
-	gr.set_color(0, Color(0.5, 0.42, 0.32, 0.7))
-	gr.set_color(1, Color(0.5, 0.42, 0.32, 0.0))
-	p.color_ramp = gr
-	add_child(p)
-	p.global_position = pos + Vector3.UP * 0.3
-	p.emitting = true
-	get_tree().create_timer(2.0).timeout.connect(p.queue_free)
+	fx.dust(pos)
 
 
 # ---------- Otomatik test ve ekran goruntusu ----------
@@ -705,12 +883,14 @@ func run_autotest(delta: float) -> void:
 	at_t = 0.4
 	at_n += 1
 	player.health = 100.0
-	if at_n % 10 == 0 and not finished:
+	if at_n % 10 == 0 and not finished and not finale.active:
 		# oyuncuyu yol boyunca ilerlet
 		var z: float = player.global_position.z - 12.0
 		if absf(z - MapB.RAVINE_Z) < 9.0:
 			z = MapB.RAVINE_Z - 10.0
 		player.global_position = MapB.ground(MapB.px(z), z) + Vector3.UP * 1.0
+	elif at_n % 10 == 0 and finale.active:
+		player.global_position = info.finish + Vector3.UP
 	player.set_tool((at_n / 3) % PlayerS.SLOTS)
 	var cs := get_tree().get_nodes_in_group("creatures")
 	if cs.size() > 0:
@@ -721,7 +901,7 @@ func run_autotest(delta: float) -> void:
 	player.cooldown = 0.0
 	player.fire()
 	if at_n % 25 == 0:
-		print("AUTOTEST t=%.1f z=%.0f alive=%d kills=%d deaths=%d shots=%d bolts=%d" % [time, player.global_position.z, alive_count(), kills, deaths, shots.size(), bolts.size()])
+		print("AUTOTEST t=%.1f z=%.0f firtina=%.0f alive=%d kills=%d deaths=%d mermi=%s esya=%d final=%.0f al=%s" % [time, player.global_position.z, storm.gap(), alive_count(), kills, deaths, player.ammo, drops.items.size(), finale.left, taken])
 
 var _shot_i := -1
 func run_shots() -> void:

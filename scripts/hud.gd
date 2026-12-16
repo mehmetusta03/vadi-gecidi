@@ -38,6 +38,17 @@ var mm: Control
 var wp_l: Label
 var flash_r: ColorRect
 var flash_a := 0.0
+var ban_t := -1.0
+var storm_l: Label
+var storm_fill: ColorRect
+var lives_l: Label
+var hit_l: Label
+var hit_a := 0.0
+var ammo_l := []
+var boss_bg: ColorRect
+var boss_fill: ColorRect
+var boss_l: Label
+var mm_t := 0.0
 var hint_l: Label
 
 
@@ -78,19 +89,27 @@ func _ready() -> void:
 	obj_l = lbl("HEDEF: Tahliye noktasına ulaş", 11, Vector2(0, 5), Color("ffd23f"), true, W)
 	prog_bg = rect(Vector2(W / 2 - 110, 22), Vector2(220, 5), Color(0, 0, 0, 0.6))
 	prog_fill = rect(Vector2(W / 2 - 110, 22), Vector2(0, 5), Color("39ff88"))
+	storm_fill = rect(Vector2(W / 2 - 110, 22), Vector2(0, 5), Color("b0553a"))
 	for cp in main.checkpoints:
 		var f: float = (MapB.Z_START - cp.z) / (MapB.Z_START - MapB.Z_END)
 		rect(Vector2(W / 2 - 110 + f * 220 - 1, 20), Vector2(2, 9), Color("ff9a2e"))
 	prog_me = rect(Vector2(W / 2 - 110, 19), Vector2(3, 11), Color.WHITE)
 	dist_l = lbl("", 9, Vector2(0, 30), Color.WHITE, true, W)
 	time_l = lbl("", 8, Vector2(W / 2 + 115, 19), Color(1, 1, 1, 0.8))
-	msg_l = lbl("", 10, Vector2(0, 50), Color("e0c3ff"), true, W)
+	storm_l = lbl("", 9, Vector2(0, 41), Color("ffb08a"), true, W)
+	msg_l = lbl("", 10, Vector2(0, 56), Color("e0c3ff"), true, W)
 	lbl("+", 14, Vector2(W / 2 - 4.5, H / 2 - 11), Color(0.6, 1, 0.6, 0.9))
-	ban_l = lbl("", 26, Vector2(0, 118), Color("7CFC7C"), true, W)
-	ban_s = lbl("", 11, Vector2(0, 156), Color.WHITE, true, W)
-	hint_l = lbl("WASD yürü · Shift koş · Boşluk zıpla · Fare bak · Sol tık ateş\n1-6 / tekerlek: silah · R: baştan başla · Esc: fare", 7, Vector2(6, 4), Color(1, 1, 1, 0.8))
+	hit_l = lbl("×", 20, Vector2(W / 2 - 6, H / 2 - 16), Color.WHITE)
+	boss_l = lbl("KAYA KRAL", 10, Vector2(0, 72), Color("ff8a3c"), true, W)
+	boss_bg = rect(Vector2(W / 2 - 101, 87), Vector2(202, 7), Color(0, 0, 0, 0.7))
+	boss_fill = rect(Vector2(W / 2 - 100, 88), Vector2(200, 5), Color("ff6a2a"))
+	set_boss(-1.0)
+	ban_l = lbl("", 24, Vector2(0, 94), Color("7CFC7C"), true, W)
+	ban_s = lbl("", 11, Vector2(0, 127), Color.WHITE, true, W)
+	hint_l = lbl("WASD yürü · Shift koş · Boşluk zıpla · Fare bak · Sol tık ateş\n1-6 / tekerlek: silah · R: baştan başla · Esc: menü", 7, Vector2(6, 4), Color(1, 1, 1, 0.8))
 	wp_l = lbl("", 8, Vector2.ZERO, Color("ffb347"))
 	# can ve dayaniklilik
+	lives_l = lbl("", 8, Vector2(62, H - 37), Color(0.85, 0.95, 0.85))
 	hp_l = lbl("CAN 100", 9, Vector2(8, H - 38), Color("ffd23f"))
 	rect(Vector2(8, H - 24), Vector2(100, 7), Color(0, 0, 0, 0.7))
 	hp_fill = rect(Vector2(9, H - 23), Vector2(98, 5), Color("e74c3c"))
@@ -122,6 +141,14 @@ func _ready() -> void:
 		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		pnl.add_child(l)
 		slot_labels.append(l)
+		var am := Label.new()
+		am.position = Vector2(sw - 34, 1)
+		am.size.x = 30
+		am.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		am.add_theme_font_size_override("font_size", 8)
+		am.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pnl.add_child(am)
+		ammo_l.append(am)
 	desc_l = lbl("", 7, Vector2(120, H - 47), Color(0.85, 0.92, 1.0), true, W - 240)
 	mm = Control.new()
 	mm.position = Vector2(W - 86, 6)
@@ -140,11 +167,25 @@ func _process(delta: float) -> void:
 	flash_r.color = Color(0.8, 0, 0, flash_a)
 	if main.time > 25.0:
 		hint_l.modulate.a = max(0.0, hint_l.modulate.a - delta * 0.5)
+	hit_a = max(0.0, hit_a - delta * 6.0)
+	hit_l.modulate.a = hit_a
+	if ban_t > 0.0:
+		ban_t -= delta
+		ban_l.modulate.a = clamp(ban_t * 2.0, 0.0, 1.0)
+		ban_s.modulate.a = ban_l.modulate.a
+		if ban_t <= 0.0:
+			banner("", "")
 	update_waypoint()
-	mm.queue_redraw()
+	# cevre haritasi saniyede 20 kez cizilir, her karede degil
+	mm_t -= delta
+	if mm_t <= 0.0:
+		mm_t = 0.05
+		mm.queue_redraw()
 
 
 func update_waypoint() -> void:
+	# finalde pistin ustundeyken isaret gerekmez
+	wp_l.visible = not (main.finale.active and main.finale.in_area())
 	var cam: Camera3D = main.player.cam
 	var tgt: Dictionary = main.next_target()
 	var wp: Vector3 = tgt.pos + Vector3.UP * 2.5
@@ -174,20 +215,62 @@ func msg(text: String, dur := 2.5) -> void:
 func banner(a: String, b: String, col := Color("7CFC7C")) -> void:
 	ban_l.text = a
 	ban_s.text = b
+	ban_t = -1.0
+	ban_l.modulate.a = 1.0
+	ban_s.modulate.a = 1.0
 	ban_l.add_theme_color_override("font_color", col)
+
+
+## Yazi bu kadar saniye sonra kendiliginden silinir
+func banner_fade(sec: float) -> void:
+	ban_t = sec
+
+
+func hit(kill: bool) -> void:
+	hit_a = 1.0 if not kill else 1.6
+	hit_l.add_theme_color_override("font_color", Color("ff4d3d") if kill else Color.WHITE)
+
+
+func set_lives(n: int) -> void:
+	lives_l.text = "Yedek can: %d" % n
+
+
+func set_ammo(p) -> void:
+	for j in range(1, SLOTS):
+		ammo_l[j].text = str(p.ammo[j]) if p.unlocked[j] else ""
+		ammo_l[j].add_theme_color_override("font_color", Color("ff6a5a") if p.ammo[j] * 5 <= p.AMMO[j] else Color("ffd23f"))
+
+
+func set_storm(active: bool, gap: float, p: float) -> void:
+	storm_l.visible = active
+	storm_fill.size.x = 220.0 * p
+	storm_l.text = "Fırtına %d m arkanda" % int(gap) if gap > 0.0 else "FIRTINANIN İÇİNDESİN"
+	storm_l.modulate = Color.WHITE if gap > 30.0 else Color(1.0, 0.45, 0.35)
+
+
+## k: Kaya Kral'in kalan cani (0-1), -1 gizler
+func set_boss(k: float) -> void:
+	boss_l.visible = k >= 0.0
+	boss_bg.visible = k >= 0.0
+	boss_fill.visible = k >= 0.0
+	boss_fill.size.x = 200.0 * max(k, 0.0)
+
+
+func set_objective(text: String) -> void:
+	obj_l.text = text
 
 
 func flash() -> void:
 	flash_a = 0.35
 
 
-func set_health(v: float) -> void:
+func set_health(v: float, top := 100.0) -> void:
 	hp_l.text = "CAN %d" % int(ceil(v))
-	hp_fill.size.x = 98.0 * v / 100.0
+	hp_fill.size.x = 98.0 * v / top
 
 
 func set_stamina(v: float, exhausted: bool) -> void:
-	st_fill.size.x = 98.0 * v / 100.0
+	st_fill.size.x = 98.0 * v
 	st_fill.color = Color("ff9a2e") if exhausted else Color("7fd3f7")
 
 

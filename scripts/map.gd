@@ -109,12 +109,18 @@ static func normal_at(x: float, z: float) -> Vector3:
 	return Vector3(H(x - 1.0, z) - H(x + 1.0, z), 2.0, H(x, z - 1.0) - H(x, z + 1.0)).normalized()
 
 
+static var _clear := []
+
+
 static func clearings() -> Array:
-	return [
+	if not _clear.is_empty():
+		return _clear
+	_clear = [
 		[Vector2(px(Z_START + 4.0), Z_START + 4.0), 15.0],
 		[Vector2(px(-150.0), -150.0), 19.0],
 		[Vector2(px(Z_END), Z_END), 13.0],
 	]
+	return _clear
 
 
 static func path_mask(x: float, z: float) -> float:
@@ -267,6 +273,37 @@ static func build(root: Node3D) -> Dictionary:
 	return info
 
 
+# Arazi izgarasi: cim gibi cok sayida nesne yuksekligi buradan okur
+static var grid_v: PackedVector3Array
+static var grid_n: PackedVector3Array
+static var grid_nx := 0
+
+
+static func grid_normal(x: float, z: float) -> Vector3:
+	return grid_n[int(round((z - Z_MIN) / STEP)) * grid_nx + int(round((x - X_MIN) / STEP))]
+
+
+## Gorunen ucgenin tam ustundeki nokta
+static func grid_ground(x: float, z: float) -> Vector3:
+	var fx := (x - X_MIN) / STEP
+	var fz := (z - Z_MIN) / STEP
+	var i := int(fx)
+	var j := int(fz)
+	fx -= i
+	fz -= j
+	var k := j * grid_nx + i
+	var b := grid_v[k + 1].y
+	var c := grid_v[k + grid_nx].y
+	var y: float
+	if fx + fz <= 1.0:
+		var a := grid_v[k].y
+		y = a + (b - a) * fx + (c - a) * fz
+	else:
+		var d := grid_v[k + grid_nx + 1].y
+		y = d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz)
+	return Vector3(x, y, z)
+
+
 static func build_terrain(root: Node3D) -> void:
 	var nx := int((X_MAX - X_MIN) / STEP) + 1
 	var nzc := int((Z_MAX - Z_MIN) / STEP) + 1
@@ -282,8 +319,19 @@ static func build_terrain(root: Node3D) -> void:
 			var x := X_MIN + i * STEP
 			var k := j * nx + i
 			verts[k] = Vector3(x, H(x, z), z)
-			norms[k] = normal_at(x, z)
 			cols[k] = Color(path_mask(x, z), 0, 0)
+	# normaller komsu noktalardan (yuksekligi bastan hesaplamadan)
+	for j in nzc:
+		for i in nx:
+			var k := j * nx + i
+			var l := verts[k - 1 if i > 0 else k]
+			var r := verts[k + 1 if i < nx - 1 else k]
+			var u := verts[k - nx if j > 0 else k]
+			var d := verts[k + nx if j < nzc - 1 else k]
+			norms[k] = (d - u).cross(r - l).normalized()
+	grid_v = verts
+	grid_n = norms
+	grid_nx = nx
 	var idx := PackedInt32Array()
 	for j in nzc - 1:
 		for i in nx - 1:
@@ -361,11 +409,11 @@ static func build_grass(root: Node3D, rng: RandomNumberGenerator) -> void:
 			continue
 		if canyon(z) > 0.5 and rng.randf() < 0.75:
 			continue
-		var nrm := normal_at(x, z)
+		var nrm := grid_normal(x, z)
 		if nrm.y < 0.86:
 			continue
 		var s := rng.randf_range(0.8, 1.5)
-		chunk_add(chunks, z, Transform3D(rand_basis(rng, s), ground(x, z)), Color(rng.randf(), 0, 0))
+		chunk_add(chunks, z, Transform3D(rand_basis(rng, s), grid_ground(x, z)), Color(rng.randf(), 0, 0))
 	for k in chunks:
 		scatter(root, gm, chunks[k][0], chunks[k][1], 75.0, false)
 
@@ -504,7 +552,7 @@ static func build_ravine(root: Node3D) -> void:
 	var bark := VX.tri(Color(0.36, 0.25, 0.16), 0.95, 0.8)
 	var y := ph(RAVINE_Z) - 0.25
 	var main_x := px(RAVINE_Z)
-	for xx in [main_x - 0.45, main_x + 0.45, main_x + 19.0, main_x - 23.0]:
+	for xx in [main_x - 1.6, main_x - 0.8, main_x, main_x + 0.8, main_x + 1.6, main_x + 19.0, main_x - 23.0]:
 		var sb := StaticBody3D.new()
 		sb.position = Vector3(xx, y, RAVINE_Z)
 		sb.rotation = Vector3(PI / 2, 0, 0)
