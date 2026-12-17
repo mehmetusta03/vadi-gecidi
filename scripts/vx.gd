@@ -55,6 +55,24 @@ static func glow(c: Color, e := 2.0, alpha := 1.0) -> StandardMaterial3D:
 	return m
 
 
+## Kenarlari yumusak yuvarlak leke: toz ve alev parcaciklari kare gorunmesin
+static func soft_tex() -> GradientTexture2D:
+	if not _meshes.has("soft"):
+		var g := Gradient.new()
+		g.set_color(0, Color(1, 1, 1, 1))
+		g.set_color(1, Color(1, 1, 1, 0))
+		g.add_point(0.45, Color(1, 1, 1, 0.65))
+		var t := GradientTexture2D.new()
+		t.gradient = g
+		t.width = 64
+		t.height = 64
+		t.fill = GradientTexture2D.FILL_RADIAL
+		t.fill_from = Vector2(0.5, 0.5)
+		t.fill_to = Vector2(1.0, 0.5)
+		_meshes["soft"] = t
+	return _meshes["soft"]
+
+
 static func noise_tex(freq := 0.05, size := 256, normal := false, seed := 1) -> NoiseTexture2D:
 	var key := "n|%.3f|%d|%s|%d" % [freq, size, normal, seed]
 	if _meshes.has(key):
@@ -210,6 +228,7 @@ static func rock_mesh(v: int) -> ArrayMesh:
 	st.create_from(am, 0)
 	st.deindex()
 	st.generate_normals()
+	st.index()  # birlestirirken indeksli aglarla karisinca kaybolmasin
 	var out := st.commit()
 	_meshes[key] = out
 	return out

@@ -5,8 +5,8 @@ extends Node
 const DIR := "res://sounds/"
 const NAMES := ["silah0", "silah1", "silah2", "silah3", "silah4", "silah5", "bos", "patlama", "isabet", "olum",
 	"dogus", "hirla", "lazer", "yere_vur", "kral", "yaralan", "adim0", "adim1", "adim2", "inis", "tik", "topla",
-	"silah_al", "kontrol", "secim", "kazan", "kaybet", "gok"]
-const LOOPS := ["ruzgar", "firtina", "heli", "muzik", "gerilim"]
+	"silah_al", "kontrol", "secim", "kazan", "kaybet", "gok", "doktur", "atil", "buz", "ofke", "hazir", "ofke_bit", "kalkan", "kalkan_kir", "iyiles", "elektrik", "yeti", "robot", "bip"]
+const LOOPS := ["ruzgar", "firtina", "heli", "muzik", "gerilim", "ofke_dongu", "yagmur", "cig", "sis"]
 const SILENT := -60.0
 const MIN_GAP := 35  # ayni ses bu kadar ms icinde ikinci kez calinmaz
 
@@ -18,6 +18,7 @@ var spatial_i := 0
 var loops := {}
 var targets := {}
 var last := {}
+var doktur_klip := false
 
 
 func _ready() -> void:
@@ -29,6 +30,10 @@ func _ready() -> void:
 	AudioServer.add_bus_effect(0, AudioEffectHardLimiter.new())
 	for n in NAMES:
 		streams[n] = load(DIR + n + ".wav")
+	# klip varsa Doktur Bocegi onu kullanir, yoksa kendi urettigimiz doktur.wav calar
+	doktur_klip = ResourceLoader.exists(DIR + "doktur_klip.mp3")
+	if doktur_klip:
+		streams["doktur"] = load(DIR + "doktur_klip.mp3")
 	for i in 14:
 		var p := AudioStreamPlayer.new()
 		p.bus = "Efekt"

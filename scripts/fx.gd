@@ -22,6 +22,7 @@ var number_i := 0
 var mesh_lit: BoxMesh
 var mesh_glow: BoxMesh
 var ramps := {}
+var fresh := []  # yeni baslayan toz: ilk karede rengi hazir olmadigi icin siyah gorunur, bir kare gizlenir
 
 
 func _ready() -> void:
@@ -86,10 +87,11 @@ func make_dust() -> CPUParticles3D:
 	var m := StandardMaterial3D.new()
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.albedo_texture = VX.soft_tex()
 	m.vertex_color_use_as_albedo = true
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	var q := QuadMesh.new()
-	q.size = Vector2(1.2, 1.2)
+	q.size = Vector2(1.8, 1.8)
 	q.material = m
 	var gr := Gradient.new()
 	gr.set_color(0, Color(0.5, 0.42, 0.32, 0.7))
@@ -98,7 +100,7 @@ func make_dust() -> CPUParticles3D:
 	p.emitting = false
 	p.mesh = q
 	p.one_shot = true
-	p.explosiveness = 0.8
+	p.explosiveness = 1.0  # daha dusuk olursa dogmayi bekleyen parcaciklar siyah leke gibi cizilir
 	p.amount = 14
 	p.lifetime = 1.4
 	p.direction = Vector3.UP
@@ -115,6 +117,11 @@ func make_dust() -> CPUParticles3D:
 
 
 func _process(delta: float) -> void:
+	for i in range(fresh.size() - 1, -1, -1):
+		fresh[i][1] -= 1
+		if fresh[i][1] <= 0:
+			fresh[i][0].visible = true
+			fresh.remove_at(i)
 	for b in beams:
 		if b.life > 0.0:
 			b.life -= delta
@@ -179,6 +186,8 @@ func dust(pos: Vector3) -> void:
 	var p: CPUParticles3D = dusts[dust_i]
 	dust_i = (dust_i + 1) % DUSTS
 	p.global_position = pos + Vector3.UP * 0.3
+	p.visible = false
+	fresh.append([p, 2])
 	p.restart()
 	p.emitting = true
 

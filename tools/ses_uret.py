@@ -172,7 +172,76 @@ def music():
     save("gerilim", g, .7, 0)
 
 
+def yetenek():
+    rnd.seed(99)
+    b = buf(.32); noise(b, .3, 4, 9, 2600, 350, attack=.05, sweep=.25); tone(b, 320, 110, .2, .25, 10); save("atil", b, .7)
+    b = buf(1.5); noise(b, .5, 5, 9, 6500, 1200, sweep=.4); tone(b, 140, 50, .4, 1.3, 9)
+    for i, f in enumerate([2093, 2637, 3136, 2349, 3520, 2794, 4186]): tone(b, f, f * .98, .7, .28, 6, at=.05 + i * .07)
+    drive(b, 1.5); save("buz", b, .9)
+    b = buf(1.8); tone(b, 70, 260, .7, 1.2, .8, shape="saw", vib=.12); tone(b, 105, 390, .7, .7, .8, shape="saw"); noise(b, 1.2, 5, 4, 1800, at=.6, sweep=.15); tone(b, 110, 38, .9, 2, 4, at=.62); drive(b, 2.2); save("ofke", b, .95)
+    n = int(SR * 1.6); b = [0.0] * n  # 4 vuruslu, kesintisiz donen kalp atisi + ates ugultusu
+    ates = loop_noise(1.6, [(420, 40, 5)], 0)
+    for i in range(n):
+        t = i / SR; ph = (t / .4) % 1
+        b[i] = ates[i] * .8 + math.sin(TAU * 55 * t) * .35 + math.sin(TAU * (45 + 50 * math.exp(-ph * 14)) * ph * .4) * 1.5 * math.exp(-ph * 6)
+    drive(b, 1.6); save("ofke_dongu", b, .85, 0)
+    b = buf(1.1); tone(b, 300, 45, .9, 1.2, 3, shape="saw"); noise(b, 1.0, 4, 4, 2200, sweep=.1); drive(b, 1.6); save("ofke_bit", b, .8)
+    b = buf(.8)
+    for i, f in enumerate([784, 1175, 1568]): tone(b, f, f, .5, .6, 6, at=i * .06); tone(b, f * 2, f * 2, .4, .2, 9, at=i * .06)
+    save("hazir", b, .6)
+
+
+def seckin():
+    rnd.seed(123)
+    b = buf(.25); tone(b, 1850, 1780, .2, .8, 18); tone(b, 2790, 2700, .2, .5, 24); noise(b, .03, 1.5, 90, 7000, 2500); save("kalkan", b, .6)
+    b = buf(1.1); noise(b, .7, 5, 7, 7500, 1800, sweep=.5); tone(b, 240, 70, .3, 1.2, 12)
+    for i in range(9): f = rnd.uniform(1600, 4200); tone(b, f, f * .97, .4, .35, 12, at=.02 + i * .05)
+    drive(b, 1.6); save("kalkan_kir", b, .9)
+    b = buf(1.0)
+    for i, f in enumerate([523, 659, 784, 1047]): tone(b, f, f * 1.01, .6, .5, 4.5, at=i * .08, vib=.01)
+    save("iyiles", b, .6)
+
+
+def bolumler():
+    """2. ve 3. bolumun sesleri: cig, zehirli sis, yagmur, elektrik, Yeti, robotlar"""
+    rnd.seed(333)
+    save("yagmur", loop_noise(4.0, [(7500, 1200, 1.0), (1600, 250, .8)], .03), .6, 0)
+    b = loop_noise(4.0, [(150, 22, 7), (600, 90, 1.2)], .3); drive(b, 1.3); save("cig", b, .9, 0)
+    save("sis", loop_noise(4.0, [(1100, 160, 2), (4500, 1800, .5)], .35), .7, 0)
+    b = buf(1.1)
+    for i in range(16): noise(b, .05, rnd.uniform(1, 3), 50, 8000, 1500, at=rnd.uniform(0, .95))
+    tone(b, 100, 100, 1.0, .7, 1.5, shape="sq"); tone(b, 203, 197, 1.0, .4, 1.5, shape="saw"); drive(b, 1.8); save("elektrik", b, .7)
+    b = buf(1.7); tone(b, 190, 62, 1.5, 1.2, 1.4, shape="saw", vib=.09); tone(b, 95, 40, 1.5, 1.2, 1.2, vib=.05); noise(b, 1.5, 3, 2, 900, 120)
+    drive(b, 1.8); save("yeti", b, .9)
+    b = buf(1.8); tone(b, 58, 44, 1.7, 1.2, 1.0, shape="sq", vib=.03); tone(b, 233, 116, 1.1, .5, 1.6, shape="saw", vib=.12)
+    for i in range(6): tone(b, 620 + 90 * i, 600 + 90 * i, .3, .35, 12, at=.1 + i * .13)
+    noise(b, 1.6, 1.5, 2, 2500, 300); drive(b, 1.7); save("robot", b, .9)
+    b = buf(.42)
+    for i in range(3): tone(b, 1760, 1760, .08, .8, 10, at=i * .13, shape="sq")
+    save("bip", b, .6)
+
+
+def doktur():
+    """Ham konusmayi (tools/doktur_ham.wav) inceltip titretir, basindaki sonundaki sessizligi atar."""
+    with wave.open(os.path.join(os.path.dirname(__file__), "doktur_ham.wav")) as w:
+        sr, ch = w.getframerate(), w.getnchannels()
+        a = array.array("h", w.readframes(w.getnframes()))[::ch]
+    esik = max(abs(x) for x in a) * .03
+    ses = [i for i, x in enumerate(a) if abs(x) > esik]
+    a = a[max(0, ses[0] - 200):ses[-1] + 800]
+    b = []; pos = 0.0; i = 0
+    while pos < len(a) - 1:
+        k = int(pos); f = pos - k
+        b.append((a[k] * (1 - f) + a[k + 1] * f) / 32768)
+        pos += sr / SR * 1.32 * (1 + .035 * math.sin(TAU * 7.5 * i / SR)); i += 1
+    drive(b, 2.0)
+    save("doktur", b, .95)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
-    for f in (weapons, creatures, player, ui, loops, music): f()
+    import sys
+    if sys.argv[1:] == ["doktur"]: doktur(); sys.exit()
+    if sys.argv[1:] == ["bolumler"]: bolumler(); sys.exit()
+    for f in (weapons, creatures, player, ui, loops, music, yetenek, seckin, bolumler, doktur): f()
     print(len(os.listdir(OUT)), "dosya")

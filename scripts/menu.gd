@@ -17,6 +17,7 @@ var time := 0.0
 
 
 func _ready() -> void:
+	MapB.set_level(1)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	build_light()
 	build_scene()
@@ -98,7 +99,7 @@ func build_scene() -> void:
 	fires = info.fires
 	MapB.tent(self, Vector3(5.6, 0, -3.4), -0.7, Color(0.45, 0.5, 0.32))
 	MapB.crate(self, Vector3(3.9, 0, 1.2), 0.8, 0.4)
-	for c in [["kaya", -1.2, -6.5, 0.15], ["orm", 2.6, -5.2, -0.1], ["bot", 0.3, -4.2, 0.1], ["zip", 3.3, -1.9, -0.2], ["viz", 2.0, -3.2, 0.0]]:
+	for c in [["kaya", -1.2, -6.5, 0.15], ["orm", 2.6, -5.2, -0.1], ["bot", 0.3, -4.2, 0.1], ["zip", 3.3, -1.9, -0.2], ["bocek", -2.9, -3.6, 0.35], ["viz", 2.0, -3.2, 0.0]]:
 		var n = CreatureS.new()
 		n.kind = c[0]
 		n.main = self

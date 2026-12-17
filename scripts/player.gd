@@ -22,6 +22,19 @@ const WEAPONS := [
 	{"name": "Roketatar", "dmg": 170.0, "cd": 1.3, "pellets": 1, "spread": 0.0, "aoe": 6.0, "speed": 34.0, "grav": false, "col": Color(1.0, 0.45, 0.15), "recoil": 0.3},
 ]
 const SLOTS := 6
+# atilma: kisa, hizli, hasarsiz kacis
+const DASH_SPEED := 27.0
+const DASH_TIME := 0.18
+const DASH_SAFE := 0.3    # bu sure boyunca vurulmazsin
+const DASH_GAP := 0.65
+const DASH_COST := 14.0
+# yetenekler: yaratik oldurdukce dolar
+const ICE_KILLS := 8.0
+const ICE_R := 12.0
+const ICE_TIME := 2.5
+const RAGE_KILLS := 25.0
+const RAGE_TIME := 5.0
+const RAGE_MAX := 8.0    # oldurmelerle uzasa da toplam bu kadar
 const HIT_GAP := 0.35  # kalabalik surunun ayni anda vurup oldurmesini onler
 ## Silah alininca gelen mermi (0. yuva sinirsiz); en fazla iki kati tasinir
 const AMMO := [0, 18, 100, 8, 8, 5]
@@ -43,10 +56,27 @@ var sway := Vector2.ZERO
 var since_hit := 10.0
 var exhausted := false
 var water_y := -1000.0
+var on_ice := false     # donmus gol: hizlanmak da durmak da zor
+var cold_t := 0.0       # Buzcu vurunca yavaslar
 var force_fire := false
 var ammo := [0, 0, 0, 0, 0, 0]
 var step_i := 0
 var air_v := 0.0
+var dash_t := 0.0       # kalan atilma suresi
+var dash_safe := 0.0
+var dash_cd := 0.0
+var dash_dir := Vector3.ZERO
+var ice_n := 0.0         # dolan Buz Patlamasi (0 - ICE_KILLS)
+var rage_n := 0.0        # dolan Ofke (0 - RAGE_KILLS)
+var rage_t := 0.0        # kalan Ofke suresi
+var ram_t := 0.0
+var rage_total := 0.0    # bu Ofke toplam ne kadar surecek
+var rage_kills := 0      # bu Ofke'deki seri
+var shake := 0.0
+var rage_fire := []      # silahtaki ve ayaktaki alevler
+var rage_light: OmniLight3D
+var charge_mult := 1.0
+var crowd := 0.0   # 0-1: dibindeki yaratiklar kosmayi zorlastirir
 var muzzle: OmniLight3D
 # guclendirmeler
 var max_health := 100.0
@@ -96,6 +126,7 @@ func _ready() -> void:
 	muzzle.light_energy = 0.0
 	muzzle.position = Vector3(0, 0.05, -0.7)
 	tools_root.add_child(muzzle)
+	build_rage_fx()
 	for n in tools_root.find_children("*", "GeometryInstance3D", true, false):
 		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -216,13 +247,41 @@ func _physics_process(delta: float) -> void:
 		stamina = min(max_stamina, stamina + 18.0 * delta)
 	var sp := SPRINT_SPEED if sprint else WALK_SPEED
 	sp *= speed_mult
+	cold_t -= delta
+	if cold_t > 0.0:
+		sp *= 0.6
+	crowd = lerp(crowd, main.crowding(), clamp(delta * 8.0, 0.0, 1.0))
+	sp *= 1.0 - 0.35 * crowd
+	if rage_t > 0.0:
+		sp = WALK_SPEED * speed_mult * (2.1 if sprint else 1.6)
 	if global_position.y < water_y - 0.2:
 		sp *= 0.5
 	var accel := 12.0 if is_on_floor() else 4.0
+	if on_ice and is_on_floor():
+		accel = 1.5
 	velocity.x = lerp(velocity.x, dir.x * sp, clamp(accel * delta, 0.0, 1.0))
 	velocity.z = lerp(velocity.z, dir.z * sp, clamp(accel * delta, 0.0, 1.0))
 	if not is_on_floor():
 		air_v = velocity.y
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		if Input.is_action_just_pressed("skill"):
+			ice_blast()
+		if Input.is_action_just_pressed("super"):
+			rage()
+	update_rage(delta)
+	dash_cd -= delta
+	dash_safe -= delta
+	if Input.is_action_just_pressed("dash") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		dash(dir)
+	if dash_t > 0.0:
+		dash_t -= delta
+		velocity.x = dash_dir.x * DASH_SPEED
+		velocity.z = dash_dir.z * DASH_SPEED
+		velocity.y = max(velocity.y, 0.0)
+		if dash_t <= 0.0:
+			# atilma bitince savrulma: normal kosu hizina in
+			velocity.x = dash_dir.x * SPRINT_SPEED
+			velocity.z = dash_dir.z * SPRINT_SPEED
 	move_and_slide()
 	if is_on_floor() and air_v < -4.0:
 		Sfx.play("inis", clamp(-14.0 - air_v, -10.0, 0.0))
@@ -235,6 +294,7 @@ func _physics_process(delta: float) -> void:
 		heal(7.0 * regen_mult * delta)
 	main.hud.set_health(health, max_health)
 	main.hud.set_stamina(stamina / max_stamina, exhausted)
+	main.hud.set_dash(dash_cd <= 0.0 and stamina >= DASH_COST)
 
 	var hs := Vector2(velocity.x, velocity.z).length()
 	if is_on_floor() and hs > 0.5:
@@ -243,7 +303,11 @@ func _physics_process(delta: float) -> void:
 			step_i = int(bob_t / TAU)
 			Sfx.play("adim%d" % (randi() % 3), -9.0 if sprint else -14.0, 1.0, 0.12)
 	head.position.y = lerp(head.position.y, 1.65 + sin(bob_t) * 0.045, 0.3)
-	cam.fov = lerp(cam.fov, Game.values.fov + (8.0 if (sprint and hs > 7.0) else 0.0), 0.08)
+	cam.fov = lerp(cam.fov, Game.values.fov + (8.0 if (sprint and hs > 7.0) else 0.0) + (14.0 if dash_t > 0.0 else 0.0) + (12.0 if rage_t > 0.0 else 0.0), 0.3 if dash_t > 0.0 else 0.08)
+	shake = move_toward(shake, 0.0, delta * 1.8)
+	var sk: float = shake * shake * 0.12 + (0.004 if rage_t > 0.0 else 0.0)
+	cam.h_offset = randf_range(-sk, sk)
+	cam.v_offset = randf_range(-sk, sk)
 	recoil = lerp(recoil, 0.0, clamp(delta * 10.0, 0.0, 1.0))
 	sway = sway.lerp(Vector2.ZERO, clamp(delta * 8.0, 0.0, 1.0))
 	sway = sway.limit_length(0.05)
@@ -256,6 +320,136 @@ func _physics_process(delta: float) -> void:
 	var held := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	if (held or force_fire) and cooldown <= 0.0:
 		fire()
+
+
+func build_rage_fx() -> void:
+	for spec in [[tools_root, Vector3(0, 0.03, -0.3), 0.14, 0.075, 26, 0.55], [self, Vector3(0, 0.05, 0), 2.1, 0.42, 40, 0.45]]:
+		var m: StandardMaterial3D = VX.glow(Color(1.0, 0.45, 0.1), spec[5]).duplicate()
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		m.vertex_color_use_as_albedo = true
+		m.albedo_texture = VX.soft_tex()
+		var q := QuadMesh.new()
+		q.size = Vector2.ONE * spec[3]
+		q.material = m
+		var f := CPUParticles3D.new()
+		f.mesh = q
+		f.amount = spec[4]
+		f.lifetime = 0.45
+		f.local_coords = spec[0] == tools_root
+		f.direction = Vector3.UP
+		f.spread = 25.0
+		f.gravity = Vector3(0, 1.2, 0)
+		f.initial_velocity_min = 0.3
+		f.initial_velocity_max = 0.8
+		if spec[0] == tools_root:
+			f.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+			f.emission_box_extents = Vector3(0.04, 0.03, 0.22)
+		else:
+			f.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+			f.emission_ring_axis = Vector3.UP
+			f.emission_ring_radius = spec[2]
+			f.emission_ring_inner_radius = 1.7
+			f.emission_ring_height = 0.1
+		var gr := Gradient.new()
+		gr.set_color(0, Color(1, 0.9, 0.45, 1))
+		gr.set_color(1, Color(1, 0.15, 0.02, 0))
+		f.color_ramp = gr
+		f.emitting = false
+		f.position = spec[1]
+		spec[0].add_child(f)
+		rage_fire.append(f)
+	rage_light = OmniLight3D.new()
+	rage_light.light_color = Color(1.0, 0.5, 0.15)
+	rage_light.omni_range = 11.0
+	rage_light.light_energy = 0.0
+	rage_light.position.y = 1.6
+	add_child(rage_light)
+
+
+## Oldurulen her yaratik iki yetenegi de doldurur. Ofke surerken Ofke dolmaz
+func charge(n: float) -> void:
+	n *= charge_mult
+	if rage_t > 0.0:
+		# seri: her oldurme Ofke'yi uzatir
+		rage_kills += 1
+		var more: float = clamp(RAGE_MAX - rage_total, 0.0, 0.25)
+		rage_total += more
+		rage_t += more
+		main.hud.rage_combo(rage_kills)
+	if ice_n < ICE_KILLS:
+		ice_n = min(ICE_KILLS, ice_n + n)
+		if ice_n >= ICE_KILLS:
+			Sfx.play("hazir", -6.0)
+			main.hud.msg("Buz Patlaması hazır: F", 2.0)
+	if rage_t <= 0.0 and rage_n < RAGE_KILLS:
+		rage_n = min(RAGE_KILLS, rage_n + n)
+		if rage_n >= RAGE_KILLS:
+			Sfx.play("hazir", -2.0, 0.75)
+			main.hud.msg("ÖFKE HAZIR: G", 2.5)
+
+
+## F: cevredeki butun yaratiklari dondurur
+func ice_blast() -> bool:
+	if dead or main.finished or ice_n < ICE_KILLS:
+		return false
+	ice_n = 0.0
+	main.ice_blast(global_position, ICE_R, ICE_TIME)
+	return true
+
+
+## G: kisa sureligine yenilmez ol
+func rage() -> bool:
+	if dead or main.finished or rage_n < RAGE_KILLS:
+		return false
+	rage_n = 0.0
+	cold_t = 0.0
+	rage_t = RAGE_TIME
+	rage_total = RAGE_TIME
+	ram_t = 0.0
+	stamina = max_stamina
+	exhausted = false
+	rage_kills = 0
+	shake = 1.0
+	for f in rage_fire:
+		f.emitting = true
+	main.rage_start(global_position)
+	return true
+
+
+func update_rage(delta: float) -> void:
+	main.hud.set_skills(ice_n / ICE_KILLS, rage_n / RAGE_KILLS, min(rage_t / RAGE_TIME, 1.0))
+	rage_light.light_energy = move_toward(rage_light.light_energy, 1.5 + randf() * 0.6 if rage_t > 0.0 else 0.0, delta * 20.0)
+	if rage_t <= 0.0:
+		return
+	rage_t -= delta
+	if rage_t <= 0.0:
+		end_rage()
+		return
+	stamina = max_stamina
+	ram_t -= delta
+	if ram_t <= 0.0:
+		ram_t = 0.15
+		main.ram(global_position, 2.6)
+
+
+func end_rage() -> void:
+	rage_t = 0.0
+	for f in rage_fire:
+		f.emitting = false
+	main.rage_end(rage_kills)
+
+
+## Gidilen yone, duruyorsan ileri atilir. Yaratik kalabaligi yavaslatamaz
+func dash(dir: Vector3) -> bool:
+	if dead or dash_cd > 0.0 or stamina < DASH_COST:
+		return false
+	dash_dir = dir if dir != Vector3.ZERO else -transform.basis.z
+	dash_t = DASH_TIME
+	dash_safe = DASH_SAFE
+	dash_cd = DASH_GAP
+	stamina -= DASH_COST
+	Sfx.play("atil", -4.0)
+	return true
 
 
 func forward() -> Vector3:
@@ -278,14 +472,19 @@ func fire() -> void:
 		cooldown = 0.35
 		return
 	var w: Dictionary = WEAPONS[tool]
-	if tool > 0:
+	if tool > 0 and rage_t <= 0.0:
 		ammo[tool] -= 1
 		main.hud.set_ammo(self)
-	cooldown = w.cd / rate_mult
+	cooldown = w.cd / rate_mult / (1.3 if rage_t > 0.0 else 1.0)
+	var dm := dmg_mult * (2.0 if rage_t > 0.0 else 1.0)
 	recoil = w.recoil
 	muzzle.light_color = w.col
 	muzzle.light_energy = 4.0
-	Sfx.play("silah%d" % tool, [-9.0, -4.0, -10.0, -5.0, -6.0, -4.0][tool])
+	var raging := rage_t > 0.0
+	if raging:
+		shake = max(shake, 0.42)
+		muzzle.light_energy = 6.0
+	Sfx.play("silah%d" % tool, [-9.0, -4.0, -10.0, -5.0, -6.0, -4.0][tool] + (4.0 if raging else 0.0), 0.72 if raging else 1.0)
 	var from := cam.global_position
 	if w.speed > 0.0:
 		var aim := from + forward() * 60.0
@@ -297,7 +496,7 @@ func fire() -> void:
 		var v: Vector3 = (aim - tip()).normalized() * w.speed
 		if w.grav:
 			v += Vector3.UP * 3.0
-		main.projectile(tip(), v, w.grav, w.dmg * dmg_mult, w.aoe * aoe_mult, w.col)
+		main.projectile(tip(), v, w.grav, w.dmg * dm, w.aoe * aoe_mult * (1.4 if raging else 1.0), Color(1.0, 0.45, 0.1) if raging else w.col)
 		return
 	var space := get_world_3d().direct_space_state
 	for k in w.pellets:
@@ -307,15 +506,17 @@ func fire() -> void:
 		q2.exclude = [get_rid()]
 		var hit2 := space.intersect_ray(q2)
 		var end: Vector3 = hit2.position if hit2 else from + dir * 70.0
-		main.beam(tip(), end, w.col, 0.05)
+		main.beam(tip(), end, Color(1.0, 0.4, 0.08) if raging else w.col, 0.09 if raging else 0.05)
+		if raging and k == 0:
+			main.rage_hit(end, hit2.collider if hit2 else null, w.dmg * w.pellets * dm * 0.35)
 		main.burst(end, [w.col], 3 if w.pellets > 1 else 5, true)
 		if hit2 and hit2.collider and hit2.collider.has_method("hit_blaster"):
-			hit2.collider.hit_blaster(w.dmg * dmg_mult)
+			hit2.collider.hit_blaster(w.dmg * dm)
 
 
 ## pierce: firtina ve dusme gibi, kisa dokunulmazligi yok sayan hasar
 func damage(n: float, pierce := false) -> void:
-	if dead or main.finished or (not pierce and since_hit < HIT_GAP):
+	if dead or main.finished or (not pierce and (since_hit < HIT_GAP or dash_safe > 0.0 or rage_t > 0.0)):
 		return
 	health = max(0.0, health - n * Game.dmg_scale())
 	since_hit = 0.0
@@ -338,5 +539,9 @@ func respawn(pos: Vector3) -> void:
 	stamina = max_stamina
 	since_hit = 10.0
 	air_v = 0.0
+	dash_t = 0.0
+	dash_cd = 0.0
+	if rage_t > 0.0:
+		end_rage()
 	cooldown = 0.0
 	dead = false

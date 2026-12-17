@@ -11,7 +11,7 @@ var done := false
 func _ready() -> void:
 	setup(0.6)
 	label(self, "GÜÇLENDİRME SEÇ", 20, Vector2(0, 66), GOLD, W, true)
-	label(self, "Fırtına seni bekliyor. Seçimin bu koşu boyunca geçerli.", 9, Vector2(0, 96), Color(0.85, 0.9, 0.85), W, true)
+	label(self, "Zaman durdu. Seçimin bu koşu boyunca geçerli.", 9, Vector2(0, 96), Color(0.85, 0.9, 0.85), W, true)
 	for i in options.size():
 		var o: Dictionary = options[i]
 		var pos := Vector2(80 + i * 165, 124)

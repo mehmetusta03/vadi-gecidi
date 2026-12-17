@@ -21,12 +21,32 @@ const LIMITS := {
 	"difficulty": [0, 2], "quality": [0, 2], "sensitivity": [0.2, 3.0], "fov": [60.0, 100.0],
 	"vol_master": [0.0, 1.0], "vol_sfx": [0.0, 1.0], "vol_music": [0.0, 1.0],
 }
-const HP_SCALE := [0.7, 1.0, 1.3]
-const DMG_SCALE := [0.5, 0.8, 1.1]
+const HP_SCALE := [0.7, 1.08, 1.15]
+const DMG_SCALE := [0.5, 0.95, 1.1]
+
+## Bolumler. Metinler ve renkler buradan okunur
+const LEVELS := {
+	1: {"name": "Vadi Geçidi", "chaser": "Fırtına", "caught": "FIRTINANIN İÇİNDESİN", "boss": "KAYA KRAL", "boss_kind": "kaya", "roar": "kral", "loop": "firtina", "bar": Color("b0553a"),
+		"intro": "Fırtına yaklaşıyor! Yola çıkınca peşine düşecek. Kuzeydeki helikoptere ulaş.", "go": "Fırtına peşinde! Sakın durma.",
+		"win": "VADİDEN KAÇTIN!", "lose": "VADİ SENİ YUTTU", "next": "Ama helikopter karlı dağa çakıldı... Silahların ve güçlendirmelerin seninle.",
+		"dark": Color(0.10, 0.06, 0.08), "lit": Color(0.42, 0.31, 0.25), "near": Color(0.34, 0.22, 0.17)},
+	2: {"name": "Karlı Dağ", "chaser": "Çığ", "caught": "ÇIĞIN ALTINDASIN", "boss": "YETİ", "boss_kind": "yeti", "roar": "yeti", "loop": "cig", "bar": Color("dfeaff"),
+		"intro": "Helikopter düştü! Çığ kopmak üzere. Kurtarma pisti zirvede, tırman!", "go": "Çığ koptu! Yukarı koş!",
+		"win": "ZİRVEDEN KURTULDUN!", "lose": "DAĞ SENİ YUTTU", "next": "Yakıt bitti, helikopter terk edilmiş şehre indi... Silahların ve güçlendirmelerin seninle.",
+		"dark": Color(0.42, 0.50, 0.64), "lit": Color(0.93, 0.96, 1.0), "near": Color(0.72, 0.79, 0.90)},
+	3: {"name": "Terk Edilmiş Şehir", "chaser": "Zehirli sis", "caught": "ZEHİRLİ SİSTESİN", "boss": "DEMİR DEV", "boss_kind": "dev", "roar": "robot", "loop": "sis", "bar": Color("86d03a"),
+		"intro": "Yakıt bitti! Son helikopter otopark çatısında. Parlayan sulara basma, elektrik var.", "go": "Zehirli sis yayılıyor! Koş!",
+		"win": "ŞEHİRDEN KAÇTIN!", "lose": "ŞEHİR SENİ YUTTU",
+		"dark": Color(0.03, 0.08, 0.03), "lit": Color(0.30, 0.52, 0.13), "near": Color(0.17, 0.30, 0.08)},
+}
+var level := 1
+## Onceki bolumden tasinanlar: silah, mermi, guclendirme, yedek can, yetenek sarji. Bos: sifirdan baslandi
+var carry := {}
 
 var values := DEFAULTS.duplicate()
 var loading := false
 var cover: ColorRect
+var cover_l: Label
 var fps_l: Label
 var world_env: Environment
 var world_sun: DirectionalLight3D
@@ -41,7 +61,7 @@ func _ready() -> void:
 	cover.visible = false
 	add_child(cover)
 	var l := Label.new()
-	l.text = "Vadi hazırlanıyor..."
+	cover_l = l
 	l.set_anchors_preset(Control.PRESET_FULL_RECT)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -49,7 +69,7 @@ func _ready() -> void:
 	l.add_theme_color_override("font_color", Color("ffd23f"))
 	cover.add_child(l)
 	fps_l = Label.new()
-	fps_l.position = Vector2(588, 342)
+	fps_l.position = Vector2(588, 304)
 	fps_l.add_theme_font_size_override("font_size", 8)
 	fps_l.add_theme_constant_override("outline_size", 3)
 	fps_l.add_theme_color_override("font_outline_color", Color.BLACK)
@@ -176,6 +196,22 @@ func spare_lives() -> int:
 	return [4, 2, 1][values.difficulty]
 
 
+func info() -> Dictionary:
+	return LEVELS[level]
+
+
+## Menuden yeni kosu
+func start_level(n: int) -> void:
+	level = n
+	carry = {}
+	goto("res://main.tscn")
+
+
+## Bir onceki bolumu herhangi bir zorlukta bitirmek acar
+func unlocked(n: int) -> bool:
+	return n == 1 or records.any(func(r): return r["wins" + suffix(n - 1)] > 0)
+
+
 # ---------- Rekorlar ----------
 const REC_PATH := "user://rekorlar.cfg"
 var records := [{}, {}, {}]
@@ -189,7 +225,7 @@ func load_records() -> void:
 	var cf := ConfigFile.new()
 	cf.load(REC_PATH)
 	for d in 3:
-		for k in ["runs", "wins", "kills", "best"]:
+		for k in ["runs", "wins", "kills", "best", "runs2", "wins2", "kills2", "best2", "runs3", "wins3", "kills3", "best3"]:
 			var v = cf.get_value(str(d), k, 0)
 			records[d][k] = v if (v is int or v is float) and not is_nan(v) and v >= 0 else 0
 
@@ -204,21 +240,26 @@ func save_records() -> void:
 
 
 func run_started() -> void:
-	records[values.difficulty].runs += 1
+	records[values.difficulty]["runs" + suffix()] += 1
 	save_records()
+
+
+func suffix(n := level) -> String:
+	return "" if n == 1 else str(n)
 
 
 ## Kirilan rekorlarin adlarini doner
 func run_ended(d: int, won: bool, sec: float, kills: int) -> Array:
 	var r: Dictionary = records[d]
 	var broken := []
+	var x := suffix()
 	if won:
-		if r.wins == 0 or sec < r.best:
-			r.best = sec
+		if r["wins" + x] == 0 or sec < r["best" + x]:
+			r["best" + x] = sec
 			broken.append("en iyi süre")
-		r.wins += 1
-	if kills > r.kills:
-		r.kills = kills
+		r["wins" + x] += 1
+	if kills > r["kills" + x]:
+		r["kills" + x] = kills
 		broken.append("en çok yaratık")
 	save_records()
 	return broken
@@ -230,11 +271,13 @@ func goto(scene: String) -> void:
 	if loading:
 		return
 	loading = true
+	cover_l.text = "%s hazırlanıyor..." % LEVELS[level].name if scene.contains("main") else "Yükleniyor..."
 	cover.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	for i in 3:
 		await get_tree().process_frame
 	get_tree().paused = false
+	Engine.time_scale = 1.0
 	get_tree().change_scene_to_file(scene)
 	for i in 3:
 		await get_tree().process_frame

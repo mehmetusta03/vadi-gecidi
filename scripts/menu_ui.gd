@@ -4,8 +4,9 @@ extends "res://scripts/ui_base.gd"
 signal resume
 
 const KEYS := [
-	["WASD", "Yürü"], ["Shift", "Koş (dayanıklılık harcar)"], ["Boşluk", "Zıpla"],
-	["Fare", "Etrafa bak"], ["Sol tık (basılı tut)", "Ateş et"], ["1-6 / tekerlek", "Silah seç"],
+	["WASD", "Yürü"], ["Shift", "Koş (dayanıklılık harcar)"], ["Q / sağ tık", "Atıl (o anda hasar almazsın)"], ["Boşluk", "Zıpla"],
+	["F", "Buz Patlaması (8 yaratıkta dolar)"], ["G", "Öfke (25 yaratıkta dolar)"],
+	["Fare", "Etrafa bak"], ["Sol tık (basılı tut)", "Ateş et"], ["1-6 / tekerlek", "Silah seç"], ["E", "Helikoptere bin"],
 	["R", "Baştan başla"], ["Esc", "Duraklat / geri dön"],
 ]
 
@@ -19,7 +20,7 @@ var armed_text := ""
 
 func _ready() -> void:
 	setup(0.72 if in_game else 0.0)
-	for p in ["root", "settings", "controls", "records"]:
+	for p in ["root", "settings", "controls", "records", "levels"]:
 		var c := Control.new()
 		c.size = size
 		add_child(c)
@@ -28,6 +29,7 @@ func _ready() -> void:
 	build_settings(pages.settings)
 	build_controls(pages.controls)
 	build_records(pages.records)
+	build_levels(pages.levels)
 	show_page("root")
 
 
@@ -50,9 +52,9 @@ func build_root(c: Control) -> void:
 		]
 	else:
 		label(c, "VADİ GEÇİDİ", 38, Vector2(42, 46), GOLD)
-		label(c, "Fırtına arkanda. Helikopter önünde. Durma.", 11, Vector2(44, 100), Color(0.9, 0.93, 0.88))
+		label(c, "Fırtına arkanda. Zirve önünde. Durma.", 11, Vector2(44, 100), Color(0.9, 0.93, 0.88))
 		items = [
-			["Oyuna başla", Game.goto.bind("res://main.tscn"), false],
+			["Oyuna başla", show_page.bind("levels"), false],
 			["Ayarlar", show_page.bind("settings"), false],
 			["Rekorlar", show_page.bind("records"), false],
 			["Kontroller", show_page.bind("controls"), false],
@@ -151,24 +153,51 @@ func slider(c: Control, text: String, key: String, step: float, fmt: String, x: 
 		v.text = fmt % Game.values[key])
 
 
+# ---------- Bolum secme ----------
+func build_levels(c: Control) -> void:
+	label(c, "BÖLÜM SEÇ", 20, Vector2(0, 52), GOLD, W, true)
+	var cards := [
+		["VADİ GEÇİDİ", "Fırtınadan kaç,\nhelikoptere bin.\nBitirince devam edersin.", ""],
+		["KARLI DAĞ", "Çığdan kaç, zirveye tırman.\n2 silah ve 3 güçlendirme\nseninle başlar.", "Kilitli\nÖnce Vadi Geçidi'ni bitir."],
+		["ŞEHİR", "Zehirli sisten kaç, çatıya çık.\n3 silah ve 4 güçlendirme\nseninle başlar.", "Kilitli\nÖnce Karlı Dağ'ı bitir."],
+	]
+	for i in 3:
+		var open := Game.unlocked(i + 1)
+		var b := button(c, "", Vector2(44 + i * 188, 92), Vector2(176, 130), Game.start_level.bind(i + 1) if open else Callable())
+		b.name = "bolum%d" % (i + 1)
+		b.disabled = not open
+		label(b, "%d. BÖLÜM" % (i + 1), 9, Vector2(0, 16), Color(0.62, 0.75, 0.62), 176, true)
+		label(b, cards[i][0], 16, Vector2(0, 34), GOLD if open else Color(0.55, 0.55, 0.55), 176, true)
+		label(b, cards[i][1] if open else cards[i][2], 9, Vector2(0, 70), Color.WHITE if open else Color(0.7, 0.7, 0.7), 176, true)
+		for n in b.get_children():
+			n.size.x = 176
+			n.position.x = 0
+			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button(c, "Geri", Vector2(245, 250), Vector2(150, 24), show_page.bind("root"))
+
+
 # ---------- Rekorlar ----------
 func build_records(c: Control) -> void:
-	panel(c, Vector2(110, 70), Vector2(420, 214))
-	label(c, "REKORLAR", 18, Vector2(110, 78), GOLD, 420, true)
-	var cols := [130.0, 220.0, 320.0, 430.0]
-	for i in 4:
-		label(c, ["Zorluk", "En iyi süre", "En çok yaratık", "Kaçış"][i], 9, Vector2(cols[i], 114), Color(0.62, 0.75, 0.62))
-	for d in 3:
-		var cells := []
-		for i in 4:
-			cells.append(label(c, "", 11, Vector2(cols[i], 136 + d * 28)))
-		refreshers.append(func():
-			var r: Dictionary = Game.records[d]
-			cells[0].text = ["Kolay", "Normal", "Zor"][d]
-			cells[1].text = Game.clock(r.best) if r.wins > 0 else "-"
-			cells[2].text = str(r.kills) if r.runs > 0 else "-"
-			cells[3].text = "%d / %d" % [r.wins, r.runs])
-	button(c, "Geri", Vector2(245, 248), Vector2(150, 24), show_page.bind("root"))
+	panel(c, Vector2(70, 30), Vector2(500, 300))
+	label(c, "REKORLAR", 18, Vector2(70, 36), GOLD, 500, true)
+	var cols := [92.0, 220.0, 335.0, 470.0]
+	for lv in 3:
+		var y := 64.0 + lv * 76.0
+		label(c, ["1. VADİ GEÇİDİ", "2. KARLI DAĞ", "3. ŞEHİR"][lv], 9, Vector2(cols[0], y), GOLD)
+		for i in 3:
+			label(c, ["En iyi süre", "En çok yaratık", "Kaçış"][i], 9, Vector2(cols[i + 1], y), Color(0.62, 0.75, 0.62))
+		for d in 3:
+			var cells := []
+			for i in 4:
+				cells.append(label(c, "", 10, Vector2(cols[i], y + 15 + d * 17)))
+			var x := Game.suffix(lv + 1)
+			refreshers.append(func():
+				var r: Dictionary = Game.records[d]
+				cells[0].text = ["Kolay", "Normal", "Zor"][d]
+				cells[1].text = Game.clock(r["best" + x]) if r["wins" + x] > 0 else "-"
+				cells[2].text = str(r["kills" + x]) if r["runs" + x] > 0 else "-"
+				cells[3].text = "%d / %d" % [r["wins" + x], r["runs" + x]])
+	button(c, "Geri", Vector2(245, 297), Vector2(150, 24), show_page.bind("root"))
 
 
 func refresh() -> void:
@@ -178,14 +207,14 @@ func refresh() -> void:
 
 # ---------- Kontroller ----------
 func build_controls(c: Control) -> void:
-	panel(c, Vector2(130, 46), Vector2(380, 268))
-	label(c, "KONTROLLER", 18, Vector2(130, 54), GOLD, 380, true)
-	var y := 90.0
+	panel(c, Vector2(130, 26), Vector2(380, 308))
+	label(c, "KONTROLLER", 18, Vector2(130, 32), GOLD, 380, true)
+	var y := 64.0
 	for k in KEYS:
 		label(c, k[0], 10, Vector2(160, y), GOLD)
 		label(c, k[1], 10, Vector2(310, y))
-		y += 22.0
-	button(c, "Geri", Vector2(245, 280), Vector2(150, 23), show_page.bind("root"))
+		y += 18.5
+	button(c, "Geri", Vector2(245, 300), Vector2(150, 23), show_page.bind("root"))
 
 
 # ---------- Sayfa gecisi ----------

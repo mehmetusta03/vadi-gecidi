@@ -6,9 +6,13 @@ const VX = preload("res://scripts/vx.gd")
 
 const Z_START := 226.0
 const Z_END := -224.0
-const RIVER_Z := 60.0
-const CREEK_Z := -15.0
-const RAVINE_Z := -186.0
+static var RIVER_Z := 60.0
+static var CREEK_Z := -15.0
+static var RAVINE_Z := -186.0
+## 1: Vadi Gecidi, 2: Karli Dag, 3: Terk Edilmis Sehir (city.gd). Butun arazi fonksiyonlari buna gore calisir
+static var level := 1
+const NOWHERE := 9999.0
+const LAKE_Z := 121.0
 const BR_A := 145.0
 const BR_B := 70.0
 const X_MIN := -200.0
@@ -20,6 +24,14 @@ const STEP := 2.0
 static var nz1: FastNoiseLite
 static var nz2: FastNoiseLite
 static var nz3: FastNoiseLite
+
+
+static func set_level(n: int) -> void:
+	level = n
+	RIVER_Z = 60.0 if n == 1 else NOWHERE
+	CREEK_Z = -15.0 if n == 1 else NOWHERE
+	RAVINE_Z = -186.0 if n == 1 else 18.0
+	_clear = []
 
 
 static func init_noise() -> void:
@@ -39,12 +51,16 @@ static func init_noise() -> void:
 # ---------- Arazi fonksiyonlari ----------
 ## Ana yolun x konumu
 static func px(z: float) -> float:
+	if level == 2:
+		return 30.0 * sin(z * 0.0155 + 0.6) + 8.0 * sin(z * 0.038 + 2.0)
+	if level == 3:
+		return 17.0 * sin(z * 0.0125 + 1.0)
 	return 30.0 * sin(z * 0.011) + 12.0 * sin(z * 0.029 + 1.3)
 
 
 ## Sag catal yol (BR_B < z < BR_A arasinda ana yoldan ayrilir)
 static func has_branch(z: float) -> bool:
-	return z > BR_B and z < BR_A
+	return level == 1 and z > BR_B and z < BR_A
 
 
 static func pxb(z: float) -> float:
@@ -65,10 +81,26 @@ static func band(z: float, a: float, b: float, soft: float) -> float:
 
 
 static func canyon(z: float) -> float:
+	if level == 2:
+		return band(z, -94.0, -40.0, 7.0)  # buz magarasi
+	if level == 3:
+		return band(z, -92.0, -42.0, 20.0)  # metro
 	return band(z, -118.0, -58.0, 8.0)
 
 
 static func width(z: float) -> float:
+	if level == 3:
+		var w3: float = lerp(30.0, 12.6, canyon(z))
+		w3 = lerp(w3, 44.0, band(z, -163.0, -137.0, 6.0))
+		w3 = lerp(w3, 42.0, band(z, 212.0, 250.0, 6.0))
+		return lerp(w3, 46.0, band(z, -262.0, -204.0, 12.0))
+	if level == 2:
+		var w2 := 32.0
+		w2 = lerp(w2, 92.0, lake(z))
+		w2 = lerp(w2, 12.0, canyon(z))
+		w2 = lerp(w2, 46.0, band(z, -165.0, -135.0, 10.0))
+		w2 = lerp(w2, 50.0, band(z, 205.0, 250.0, 10.0))
+		return lerp(w2, 46.0, band(z, -262.0, -208.0, 12.0))
 	var w := 46.0
 	w = lerp(w, 12.0, canyon(z))
 	w = lerp(w, 56.0, band(z, -172.0, -128.0, 10.0))
@@ -77,13 +109,90 @@ static func width(z: float) -> float:
 	return w
 
 
+## Basamak: a'dan b'ye inerken 0'dan 1'e
+static func step_up(z: float, a: float, b: float) -> float:
+	return smoothstep(0.0, 1.0, (a - z) / (a - b))
+
+
+static func lake(z: float) -> float:
+	return band(z, 100.0, 142.0, 6.0) if level == 2 else 0.0
+
+
+## Kaygan buz uzerinde mi?
+static func ice_at(x: float, z: float) -> bool:
+	return level == 2 and lake(z) > 0.5 and absf(x - px(z)) < width(z) * 0.5 + 3.0
+
+
+## Ucuruma ya da yariga dustu mu?
+static func fell(pos: Vector3) -> bool:
+	if level >= 2:
+		return pos.y < ph(pos.z) - 8.0
+	return absf(pos.z - RAVINE_Z) < 9.0 and pos.y < ph(pos.z) - 7.0
+
+
+static func water_y(z: float) -> float:
+	if absf(z - RIVER_Z) < 12.0:
+		return river_y()
+	if absf(z - CREEK_Z) < 5.0:
+		return creek_y()
+	return -1000.0
+
+
 static func ph(z: float) -> float:
+	if level == 2:
+		# zirveye basamak basamak tirmanis; gol, yarik, kamp ve pist duz
+		return 12.0 * step_up(z, 202.0, 152.0) + 14.0 * step_up(z, 90.0, 34.0) + 8.0 * step_up(z, 4.0, -34.0) \
+			+ 4.0 * step_up(z, -36.0, -94.0) + 12.0 * step_up(z, -96.0, -134.0) + 12.0 * step_up(z, -167.0, -203.0)
+	if level == 3:
+		return street_y(z) - 6.6 * canyon(z)
 	init_noise()
 	return nz3.get_noise_1d(z) * 6.0 + (Z_START - z) * 0.03
 
 
+static func H2(x: float, z: float) -> float:
+	var d := absf(x - px(z))
+	var w := width(z) * 0.5
+	var cv := canyon(z)
+	var lk := lake(z)
+	var summit := step_up(z, -186.0, -212.0)
+	var rise: float = lerp(38.0, 6.0, cv)
+	var hill: float = lerp(30.0, 24.0, cv) + nz1.get_noise_2d(x, z) * 16.0
+	# zirvede yamaclar yukselmez, ucuruma iner
+	rise = lerp(rise, 24.0, summit)
+	hill = lerp(hill, -46.0, summit)
+	var h := ph(z) + smoothstep(w, w + rise, d) * hill
+	h += (nz1.get_noise_2d(x * 2.0, z * 2.0) * 2.5 * smoothstep(5.0, 16.0, d) + nz2.get_noise_2d(x, z) * 0.9 * smoothstep(3.0, 10.0, d)) * (1.0 - lk) * (1.0 - cv * 0.7)
+	h -= 0.5 * lk * (1.0 - smoothstep(w - 5.0, w + 2.0, d))
+	h -= 16.0 * exp(-pow((z - RAVINE_Z) / 2.4, 2.0))
+	h += smoothstep(178.0, 198.0, absf(x)) * 40.0 + smoothstep(240.0, 258.0, z) * 30.0
+	h -= smoothstep(244.0, 262.0, -z) * 50.0
+	return h
+
+
+## Sehirde caddenin kotu: yikinti tepesi ve otopark rampasi (metro haric)
+static func street_y(z: float) -> float:
+	return 4.0 * band(z, 57.0, 63.0, 15.0) + 12.0 * step_up(z, -167.0, -203.0)
+
+
+static func H3(x: float, z: float) -> float:
+	var d := absf(x - px(z))
+	var hw := width(z) * 0.5
+	var h := ph(z)
+	# metro duvarinin arkasi cadde kotuna cikar
+	h += (street_y(z) - h) * smoothstep(hw + 2.5, hw + 4.5, d)
+	h -= 16.0 * exp(-pow((z - RAVINE_Z) / 2.4, 2.0))
+	# catinin kenari bosluk
+	h -= 46.0 * step_up(z, -186.0, -212.0) * smoothstep(hw + 1.0, hw + 8.0, d)
+	h -= smoothstep(244.0, 262.0, -z) * 60.0
+	return h
+
+
 static func H(x: float, z: float) -> float:
 	init_noise()
+	if level == 3:
+		return H3(x, z)
+	if level == 2:
+		return H2(x, z)
 	var d := path_dist(x, z)
 	var w := width(z) * 0.5
 	var cy := canyon(z)
@@ -235,6 +344,10 @@ static func rand_basis(rng: RandomNumberGenerator, s: float) -> Basis:
 # ---------- Ana kurulum ----------
 static func build(root: Node3D) -> Dictionary:
 	init_noise()
+	if level == 2:
+		return build_mountain(root)
+	if level == 3:
+		return load("res://scripts/city.gd").build(root)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
 	var info := {"flicker": [], "fires": []}
@@ -271,6 +384,122 @@ static func build(root: Node3D) -> Dictionary:
 		cp["pos"] = ground(px(cp.z), cp.z) + Vector3.UP * 0.3
 		cp["flag_pos"] = ground(x, cp.z)
 	return info
+
+
+# ---------- 2. bolum: Karli Dag ----------
+static func build_mountain(root: Node3D) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9090
+	var info := {"flicker": [], "fires": []}
+	build_terrain(root)
+	build_lake(root, rng)
+	build_trees(root, rng)
+	build_rocks(root, rng)
+	build_ravine(root)
+	build_logs(root)
+	build_cave(root, rng)
+	build_igloos(root, info)
+	campfire(root, ground(px(Z_START + 4.0) + 5.0, Z_START + 6.0), info)
+	sign_post(root, ground(px(Z_START - 6.0) + 5.0, Z_START - 6.0), "ZİRVE  450 m", 0.0)
+	sign_post(root, ground(px(152.0) + 5.0, 152.0), "KAYGAN BUZ", 0.0)
+	info["beacon"] = build_finish(root)
+	info["start"] = ground(px(Z_START), Z_START) + Vector3.UP * 0.3
+	info["finish"] = ground(px(Z_END), Z_END)
+	info["checkpoints"] = [
+		{"z": 84.0, "name": "Donmuş göl geçildi"},
+		{"z": -26.0, "name": "Buz mağarası"},
+		{"z": -146.0, "name": "İglo kampı"},
+	]
+	info["pickups"] = []
+	for pk in [[1, 176.0, 6.0], [4, 122.0, 24.0], [2, 62.0, -5.0], [3, -8.0, 5.0], [4, -66.0, 2.5], [5, -156.0, -9.0]]:
+		info.pickups.append({"tool": pk[0], "pos": ground(px(pk[1]) + pk[2], pk[1])})
+	for cp in info.checkpoints:
+		cp["pos"] = ground(px(cp.z), cp.z) + Vector3.UP * 0.3
+		cp["flag_pos"] = ground(px(cp.z) + 4.5, cp.z)
+	return info
+
+
+static func build_lake(root: Node3D, rng: RandomNumberGenerator) -> void:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://shaders/ice.gdshader")
+	m.set_shader_parameter("noise_tex", VX.noise_tex(0.02, 512, false, 31))
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(170, 62)
+	VX.add(root, pm, m, Vector3(px(LAKE_Z), ph(LAKE_Z) - 0.46, LAKE_Z))
+	# buza saplanmis kristal ve buz kutleleri: siper olur
+	for n in 16:
+		var z := rng.randf_range(102.0, 140.0)
+		var x := px(z) + rng.randf_range(-34.0, 34.0)
+		if absf(x - px(z)) > 4.0:
+			crystal(root, Vector3(x, ph(LAKE_Z) - 0.5, z), rng.randf_range(1.0, 2.2), rng, false)
+
+
+static func ice_mat() -> StandardMaterial3D:
+	return VX.pbr(Color(0.5, 0.78, 0.95), 0.08, 0.1, 0.12, 0.82)
+
+
+## Yerden cikan buz kristali demeti
+static func crystal(root: Node3D, pos: Vector3, s: float, rng: RandomNumberGenerator, lit: bool) -> void:
+	var m := VX.pbr(Color(0.35, 0.8, 1.0), 0.1, 0.0, 1.6, 0.9) if lit else ice_mat()
+	for k in 5:
+		var a := k * TAU / 5.0 + rng.randf()
+		var h := s * rng.randf_range(0.8, 1.7) * (1.5 if k == 0 else 1.0)
+		var tilt := 0.0 if k == 0 else rng.randf_range(0.25, 0.6)
+		var off := Vector3(cos(a), 0, sin(a)) * (0.0 if k == 0 else 0.35 * s)
+		VX.add(root, VX.cyl_m(0.0, 0.26, 1.0, 5), m, pos + off + Vector3.UP * h * 0.42, Vector3(sin(a) * tilt, a, -cos(a) * tilt), Vector3(s, h, s))
+	cyl_body(root, 0.45 * s, 1.5 * s, pos)
+	if lit:
+		var l := OmniLight3D.new()
+		l.light_color = Color(0.4, 0.8, 1.0)
+		l.light_energy = 2.2
+		l.omni_range = 11.0
+		l.position = pos + Vector3.UP * 1.6 * s
+		root.add_child(l)
+
+
+## Buz magarasi: yolun ustunu kapatan buz kubbe, sarkitlar ve parlayan kristaller
+static func build_cave(root: Node3D, rng: RandomNumberGenerator) -> void:
+	var dark := VX.tri(Color(0.36, 0.5, 0.64), 0.35, 0.2)
+	var z := -40.0
+	var i := 0
+	while z > -95.0:
+		var x := px(z)
+		var y := ph(z)
+		var yaw := path_yaw(z)
+		# kubbe: yan duvarlardan tepeye dizilen buz kutleleri
+		for k in 7:
+			var a := PI * (k + 0.5) / 7.0
+			var off := Basis(Vector3.UP, yaw) * Vector3(cos(a) * 9.5, 0, 0)
+			var r := rng.randf_range(2.9, 3.7)
+			VX.add(root, VX.rock_mesh((i + k) % 4), dark, Vector3(x, y + 1.5 + sin(a) * 9.0, z) + off, Vector3(rng.randf(), rng.randf() * TAU, rng.randf()), Vector3(r, r * 1.2, r * 1.1))
+		for k in 3:
+			var h := rng.randf_range(1.2, 3.0)
+			VX.add(root, VX.cyl_m(0.32, 0.0, 1.0, 6), ice_mat(), Vector3(x + rng.randf_range(-4.0, 4.0), y + 7.6 - h * 0.5, z + rng.randf_range(-1.5, 1.5)), Vector3.ZERO, Vector3(1, h, 1))
+		if i % 3 == 0:
+			var sd := 1.0 if i % 2 == 0 else -1.0
+			crystal(root, ground(x + sd * 5.2, z), rng.randf_range(0.9, 1.3), rng, true)
+		z -= 3.4
+		i += 1
+	sign_post(root, ground(px(-31.0) + 4.5, -31.0), "BUZ MAĞARASI", 0.0)
+
+
+static func build_igloos(root: Node3D, info: Dictionary) -> void:
+	var snow := VX.tri(Color(0.9, 0.94, 1.0), 0.8, 0.5)
+	var hole := VX.pbr(Color(0.05, 0.07, 0.1), 0.9)
+	var c := ground(px(-150.0), -150.0)
+	for spec in [[-11.0, 4.0, 3.2], [12.0, -3.0, 2.8], [11.0, 9.0, 2.4]]:
+		var p := ground(c.x + spec[0], c.z + spec[1])
+		var r: float = spec[2]
+		VX.add(root, VX.sphere_m(r, 14, 10), snow, p)
+		sphere_body(root, r, p)
+		var to := Vector3(c.x - p.x, 0, c.z - p.z).normalized()
+		var yaw := atan2(to.x, to.z)
+		VX.add(root, VX.cyl_m(r * 0.42, r * 0.42, r * 0.8, 12), snow, p + to * r + Vector3.UP * 0.1, Vector3(PI / 2, yaw, 0))
+		VX.add(root, VX.cyl_m(r * 0.32, r * 0.32, r * 0.82, 12), hole, p + to * (r + 0.05) + Vector3.UP * 0.05, Vector3(PI / 2, yaw, 0))
+	campfire(root, ground(c.x - 3.5, c.z + 5.0), info)
+	for p in [Vector3(7, 0, -9), Vector3(7.9, 0, -9.2), Vector3(-8, 0, -7)]:
+		crate(root, ground(c.x + p.x, c.z + p.z), 0.9, p.x)
+	sign_post(root, ground(px(-132.0) + 4.5, -132.0), "İGLO KAMPI", 0.0)
 
 
 # Arazi izgarasi: cim gibi cok sayida nesne yuksekligi buradan okur
@@ -313,6 +542,11 @@ static func build_terrain(root: Node3D) -> void:
 	verts.resize(nx * nzc)
 	norms.resize(nx * nzc)
 	cols.resize(nx * nzc)
+	# sehir zemini icin: (yol ortasina uzaklik, z) ve yari genislik
+	var uvs := PackedVector2Array()
+	var uv2s := PackedVector2Array()
+	uvs.resize(nx * nzc)
+	uv2s.resize(nx * nzc)
 	for j in nzc:
 		var z := Z_MIN + j * STEP
 		for i in nx:
@@ -320,6 +554,10 @@ static func build_terrain(root: Node3D) -> void:
 			var k := j * nx + i
 			verts[k] = Vector3(x, H(x, z), z)
 			cols[k] = Color(path_mask(x, z), 0, 0)
+			if level == 3:
+				cols[k] = Color(cols[k].r, canyon(z), 1.0 if z < -200.0 else 0.0)
+				uvs[k] = Vector2(x - px(z), z)
+				uv2s[k] = Vector2(max(width(z) * 0.5, 14.0), 0)
 	# normaller komsu noktalardan (yuksekligi bastan hesaplamadan)
 	for j in nzc:
 		for i in nx:
@@ -346,10 +584,13 @@ static func build_terrain(root: Node3D) -> void:
 	arr[Mesh.ARRAY_NORMAL] = norms
 	arr[Mesh.ARRAY_COLOR] = cols
 	arr[Mesh.ARRAY_INDEX] = idx
+	if level == 3:
+		arr[Mesh.ARRAY_TEX_UV] = uvs
+		arr[Mesh.ARRAY_TEX_UV2] = uv2s
 	var am := ArrayMesh.new()
 	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	var sm := ShaderMaterial.new()
-	sm.shader = load("res://shaders/terrain.gdshader")
+	sm.shader = load(["", "res://shaders/terrain.gdshader", "res://shaders/snow.gdshader", "res://shaders/asphalt.gdshader"][level])
 	sm.set_shader_parameter("noise_tex", VX.noise_tex(0.03, 512, false, 7))
 	am.surface_set_material(0, sm)
 	var mi := MeshInstance3D.new()
@@ -425,6 +666,8 @@ static func tree_mesh(v: int) -> ArrayMesh:
 	var layers := [[2.3, 3.2, 3.0], [1.8, 2.6, 4.8], [1.3, 2.2, 6.4], [0.8, 1.6, 7.8]]
 	for L in layers:
 		parts.append([VX.cyl_m(0.0, L[0], L[1], 9), Transform3D(Basis(Vector3.UP, L[2]), Vector3(0, L[2], 0)), needles])
+		if level == 2:
+			parts.append([VX.cyl_m(0.0, L[0] * 0.8, L[1] * 0.72, 9), Transform3D(Basis(Vector3.UP, L[2] + 0.3), Vector3(0, L[2] + L[1] * 0.19, 0)), VX.pbr(Color(0.86, 0.91, 0.98), 0.85)])
 	return VX.merge(parts)
 
 
@@ -449,7 +692,9 @@ static func build_trees(root: Node3D, rng: RandomNumberGenerator) -> void:
 		var w := width(z) * 0.5
 		var x := px(z) + rng.randf_range(-w - 80.0, w + 80.0)
 		var d := path_dist(x, z)
-		var forest := band(z, 90.0, 205.0, 15.0)
+		var forest := band(z, 90.0, 205.0, 15.0) if level == 1 else band(z, 152.0, 208.0, 8.0)
+		if lake(z) > 0.1 and d < w + 4.0:
+			continue
 		var dmin: float = lerp(14.0, 6.0, forest)
 		if d < dmin or near_water(z, 1.0) or in_clearing(x, z, 3.0):
 			continue
@@ -486,6 +731,8 @@ static func rock(root: Node3D, pos: Vector3, s: float, v: int, rot: float) -> vo
 	var m := VX.tri(Color(0.5, 0.48, 0.45), 0.95, 0.25)
 	VX.add(root, VX.rock_mesh(v), m, pos, Vector3(0, rot, 0), Vector3.ONE * s)
 	sphere_body(root, s * 0.78, pos)
+	if level == 2:
+		VX.add(root, VX.rock_mesh(v), VX.pbr(Color(0.88, 0.93, 1.0), 0.85), pos + Vector3.UP * s * 0.2, Vector3(0, rot, 0), Vector3(0.93, 0.9, 0.93) * s)
 
 
 static func build_rocks(root: Node3D, rng: RandomNumberGenerator) -> void:
@@ -497,7 +744,7 @@ static func build_rocks(root: Node3D, rng: RandomNumberGenerator) -> void:
 		var w := width(z) * 0.5
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
 		var x := px(z) + side * rng.randf_range(4.0, w + 45.0)
-		if path_dist(x, z) < 4.5 or in_clearing(x, z, 2.0) or near_water(z, 0.0):
+		if path_dist(x, z) < 4.5 or in_clearing(x, z, 2.0) or near_water(z, 0.0) or lake(z) > 0.1:
 			continue
 		var s := rng.randf_range(0.5, 2.4)
 		if canyon(z) > 0.5:
@@ -506,7 +753,7 @@ static func build_rocks(root: Node3D, rng: RandomNumberGenerator) -> void:
 		placed += 1
 	# yol kenarinda siper olacak kayalar
 	for z in range(int(Z_START) - 20, int(Z_END) + 20, -17):
-		if near_water(z, 2.0) or in_clearing(px(z), z, 4.0):
+		if near_water(z, 2.0) or in_clearing(px(z), z, 4.0) or lake(z) > 0.1 or (level == 2 and canyon(z) > 0.3):
 			continue
 		var x := px(z) + (5.5 if (z / 17) % 2 == 0 else -5.5) + rng.randf_range(-1, 1)
 		var s := rng.randf_range(0.9, 1.5)
@@ -576,7 +823,10 @@ static func build_ravine(root: Node3D) -> void:
 ## Yolu kesen devrilmis agaclar (ustunden atla ya da etrafindan dolas)
 static func build_logs(root: Node3D) -> void:
 	var bark := VX.tri(Color(0.33, 0.23, 0.15), 0.95, 0.8)
-	for spec in [[188.0, 0], [118.0, 0], [98.0, 1], [8.0, 0], [-32.0, 0], [-126.0, 0], [-204.0, 0]]:
+	var specs := [[188.0, 0], [118.0, 0], [98.0, 1], [8.0, 0], [-32.0, 0], [-126.0, 0], [-204.0, 0]]
+	if level == 2:
+		specs = [[190.0, 0], [164.0, 0], [72.0, 0], [44.0, 0], [-14.0, 0], [-112.0, 0], [-184.0, 0]]
+	for spec in specs:
 		var z: float = spec[0]
 		var x: float = pxb(z) if spec[1] == 1 else px(z)
 		var sb := StaticBody3D.new()
@@ -593,6 +843,8 @@ static func build_logs(root: Node3D) -> void:
 		sb.add_child(cs)
 		for e in [-1.0, 1.0]:
 			VX.add(sb, VX.cyl_m(0.36, 0.36, 0.05, 10), VX.pbr(Color(0.62, 0.48, 0.3), 0.9), Vector3(0, e * 4.0, 0))
+	if level == 2:
+		return
 	# catal yol tabelasi
 	sign_post(root, ground(px(BR_A - 2.0) + 3.5, BR_A - 2.0), "SOL: KISA YOL  |  SAĞ: TEPE YOLU", 0.0)
 
@@ -684,9 +936,10 @@ static func campfire(root: Node3D, pos: Vector3, info: Dictionary) -> void:
 		VX.add(root, VX.rock_mesh(k % 4), VX.pbr(Color(0.35, 0.34, 0.33), 0.95), pos + Vector3(cos(a) * 0.65, 0.08, sin(a) * 0.65), Vector3.ZERO, Vector3.ONE * 0.18)
 	var p := CPUParticles3D.new()
 	var q := QuadMesh.new()
-	q.size = Vector2(0.25, 0.25)
+	q.size = Vector2(0.45, 0.45)
 	var fm := VX.glow(Color(1.0, 0.5, 0.15), 1.2).duplicate()
 	fm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	fm.albedo_texture = VX.soft_tex()
 	fm.vertex_color_use_as_albedo = true
 	q.material = fm
 	p.mesh = q
@@ -852,11 +1105,16 @@ static func build_finish(root: Node3D) -> Node3D:
 	var sb := StaticBody3D.new()
 	sb.collision_layer = 1
 	n.add_child(sb)
-	VX.add(sb, VX.cyl_m(7.0, 7.2, 0.6, 24), conc, Vector3(0, 0.1, 0))
+	VX.add(sb, VX.cyl_m(7.0, 8.4, 0.6, 24), conc, Vector3(0, 0.1, 0))
 	var cs := CollisionShape3D.new()
-	var sh := CylinderShape3D.new()
-	sh.radius = 7.0
-	sh.height = 0.6
+	# kenari rampa: basamak olunca yuruyerek cikilmiyordu
+	var sh := ConvexPolygonShape3D.new()
+	var pts := PackedVector3Array()
+	for k in 24:
+		var a := k * TAU / 24.0
+		pts.append(Vector3(cos(a) * 7.0, 0.3, sin(a) * 7.0))
+		pts.append(Vector3(cos(a) * 8.4, -0.3, sin(a) * 8.4))
+	sh.points = pts
 	cs.shape = sh
 	cs.position.y = 0.1
 	sb.add_child(cs)

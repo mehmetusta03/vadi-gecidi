@@ -5,3 +5,7 @@
 # Export
 export_credentials.cfg
 /build/
+
+# Sahibi belli olmayan klip: yalnizca bu bilgisayarda. Yoksa oyun doktur.wav kullanir
+sounds/doktur_klip.mp3
+sounds/doktur_klip.mp3.import
